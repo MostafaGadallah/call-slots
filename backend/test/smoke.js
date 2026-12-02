@@ -1,0 +1,40 @@
+const assert = require('assert');
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+(async () => {
+  const app = createApp(openDb(':memory:'), 'test');
+  const srv = app.listen(0); const base = `http://127.0.0.1:${srv.address().port}/api`;
+  const call = async (m, p, body, tok) => {
+    const r = await fetch(base + p, { method: m, headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = t; } return { s: r.status, j };
+  };
+  let r = await call('POST', '/login', { username: 'admin', password: 'admin123' }); assert.equal(r.s, 200);
+  const A = r.j.token;
+  assert.equal((await call('POST', '/users', { name: 'Ali', username: 'ali', password: '1234' }, A)).s, 201);
+  assert.equal((await call('POST', '/users', { name: 'Sara', username: 'sara', password: '1234' }, A)).s, 201);
+  const ali = (await call('POST', '/login', { username: 'ali', password: '1234' })).j.token;
+  const sara = (await call('POST', '/login', { username: 'sara', password: '1234' })).j.token;
+  assert.equal((await call('POST', '/contacts/upload', { csv: 'x' }, ali)).s, 403);
+  let csv = 'name,phone,city\n'; for (let i = 1; i <= 25; i++) csv += `Person ${i},0100000${String(i).padStart(4, '0')},Cairo\n`;
+  csv += '"Quote, Name",+44 7700 900123,\nNoPhone,\n';
+  r = await call('POST', '/contacts/upload', { filename: 't.csv', csv }, A); assert.equal(r.j.imported, 26); assert.equal(r.j.skipped, 1);
+  assert.equal((await call('POST', '/slots', { count: 10 }, ali)).j.granted, 10);
+  assert.equal((await call('POST', '/slots', { count: 5 }, sara)).j.granted, 5);
+  assert.equal((await call('POST', '/slots', { count: 15 }, ali)).j.granted, 11); // only 11 left
+  assert.equal((await call('POST', '/slots', { count: 5 }, sara)).s, 409);
+  const mine = (await call('GET', '/contacts/mine', null, ali)).j; assert.equal(mine.length, 21);
+  const saraC = (await call('GET', '/contacts/mine', null, sara)).j; assert.equal(saraC.length, 5);
+  assert.ok(!mine.some(c => saraC.find(s => s.id === c.id)), 'no overlap');
+  assert.equal(mine[0].wa_phone.startsWith('20'), true);
+  assert.equal((await call('PATCH', `/contacts/${saraC[0].id}`, { feedback: 'answered' }, ali)).s, 404);
+  assert.equal((await call('POST', `/contacts/${mine[0].id}/log`, { channel: 'whatsapp' }, ali)).s, 200);
+  assert.equal((await call('PATCH', `/contacts/${mine[0].id}`, { feedback: 'will_come', comment: 'coming Sunday' }, ali)).j.feedback, 'will_come');
+  assert.equal((await call('PATCH', `/contacts/${mine[1].id}`, { feedback: 'bogus' }, ali)).s, 400);
+  await call('PATCH', `/contacts/${mine[1].id}`, { feedback: 'no_answer' }, ali);
+  const st = (await call('GET', '/stats', null, A)).j; assert.equal(st.totals.total, 26); assert.equal(st.totals.with_feedback, 2);
+  const csvOut = (await call('GET', '/report.csv', null, A)).j; assert.ok(csvOut.includes('coming Sunday'));
+  assert.equal((await call('PUT', '/settings', { whatsapp_template: 'Hi {name}' }, A)).s, 200);
+  assert.equal((await call('PUT', '/settings', { whatsapp_template: 'x' }, ali)).s, 403);
+  assert.equal((await call('GET', '/settings', null, ali)).j.whatsapp_template, 'Hi {name}');
+  console.log('ALL BACKEND TESTS PASSED'); srv.close();
+})().catch(e => { console.error(e); process.exit(1); });
