@@ -1,6 +1,6 @@
-name,phone,city
-Ahmed Hassan,01001234567,Cairo
-Sara Mohamed,01112345678,Giza
-Omar Khaled,01223456789,Helwan
-Mona Ali,01098765432,Cairo
-Youssef Adel,01512345678,Alexandria
+name,phone,city,Interview Time
+Ahmed Hassan,01001234567,Cairo,10:00 AM
+Sara Mohamed,01112345678,Giza,10:30 AM
+Omar Khaled,01223456789,Helwan,11:00 AM
+Mona Ali,01098765432,Cairo,11:30 AM
+Youssef Adel,01512345678,Alexandria,12:00 PM
