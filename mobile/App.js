@@ -1,0 +1,399 @@
+import React, { useEffect, useState, useCallback, useRef } from 'react';
+import {
+  View, Text, TextInput, TouchableOpacity, FlatList, Linking, Alert, ActivityIndicator, StyleSheet,
+  ScrollView, Platform, StatusBar, Image, BackHandler, KeyboardAvoidingView, AppState,
+} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as LocalAuthentication from 'expo-local-authentication';
+import * as SecureStore from 'expo-secure-store';
+
+const C = { bg: '#F8E2D4', red: '#6F0708', row: '#E8CFC6', line: '#6F0708', soft: '#B98A87' };
+const FB = [
+  ['answered', 'Answered'], ['no_answer', 'No answer'], ['will_come', 'Will come'],
+  ['wont_come', "Won't come"], ['attended', 'Attended'], ['wrong_number', 'Wrong number'],
+];
+const MODES = [['call', 'Calls only'], ['whatsapp', 'WhatsApp only'], ['both', 'Both']];
+const modeLabel = k => (MODES.find(m => m[0] === k) || [])[1];
+const fbLabel = k => (FB.find(f => f[0] === k) || [])[1];
+
+let SERVER = '';
+let TOKEN = '';
+async function api(path, method = 'GET', body) {
+  const r = await fetch(SERVER + '/api' + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || 'Request failed'); e.status = r.status; throw e; }
+  return j;
+}
+
+// ---------- fingerprint ----------
+const CREDS = 'login_creds';
+async function bioAvailable() {
+  try { return (await LocalAuthentication.hasHardwareAsync()) && (await LocalAuthentication.isEnrolledAsync()); } catch { return false; }
+}
+async function bioPrompt() {
+  try { return (await LocalAuthentication.authenticateAsync({ promptMessage: 'Sign in with fingerprint', cancelLabel: 'Cancel' })).success; } catch { return false; }
+}
+const loadCreds = async () => { try { const v = await SecureStore.getItemAsync(CREDS); return v ? JSON.parse(v) : null; } catch { return null; } };
+const saveCreds = v => SecureStore.setItemAsync(CREDS, JSON.stringify(v));
+const clearCreds = () => SecureStore.deleteItemAsync(CREDS).catch(() => {});
+
+async function doLogin(server, username, password) {
+  SERVER = server.trim().replace(/\/+$/, ''); TOKEN = '';
+  const r = await api('/login', 'POST', { username: username.trim(), password });
+  TOKEN = r.token;
+  await AsyncStorage.multiSet([['server', SERVER], ['token', r.token]]);
+  return r.user;
+}
+const netMsg = e => (e.message === 'Network request failed' ? 'Cannot reach the server. Check the server address and that your phone is on the same Wi-Fi.' : e.message);
+
+// ---------- shared look ----------
+function Screen({ children, onBack, right }) {
+  return (
+    <View style={s.screen}>
+      <Image source={require('./assets/bg.png')} style={s.bgArt} resizeMode="cover" pointerEvents="none" />
+      <View style={s.top}>
+        {onBack ? <TouchableOpacity onPress={onBack} style={s.backBtn}><Text style={s.backT}>‹</Text></TouchableOpacity> : null}
+        <Image source={require('./assets/logo.png')} style={s.logo} resizeMode="contain" />
+        <View style={{ flex: 1 }} />
+        {right}
+      </View>
+      {children}
+    </View>
+  );
+}
+const Title = ({ children, sub }) => (
+  <View style={{ alignItems: 'center', marginTop: 8, marginBottom: 14 }}>
+    <Text style={s.title}>{children}</Text>
+    {sub ? <Text style={s.sub}>{sub}</Text> : null}
+  </View>
+);
+const Btn = ({ label, onPress, disabled, outline, style, busy }) => (
+  <TouchableOpacity activeOpacity={0.8} onPress={onPress} disabled={disabled || busy}
+    style={[s.btn, outline && s.btnOutline, disabled && { opacity: 0.45 }, style]}>
+    {busy ? <ActivityIndicator color={outline ? C.red : '#fff'} /> : <Text style={[s.btnT, outline && { color: C.red }]}>{label}</Text>}
+  </TouchableOpacity>
+);
+
+// ---------- login ----------
+function Login({ onDone, hasCreds, onForget }) {
+  const [server, setServer] = useState('http://192.168.1.10:4000');
+  const [showServer, setShowServer] = useState(true);
+  const [u, setU] = useState(''); const [p, setP] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [bioOk, setBioOk] = useState(false);
+  const tried = useRef(false);
+
+  useEffect(() => { AsyncStorage.getItem('server').then(v => { if (v) { setServer(v); setShowServer(false); } }); }, []);
+
+  const finish = async (user, creds) => {
+    if (creds && await bioAvailable() && !(await loadCreds())) {
+      Alert.alert('Sign in faster?', 'Use your fingerprint next time instead of typing the password.', [
+        { text: 'Not now', style: 'cancel', onPress: () => onDone(user) },
+        { text: 'Use fingerprint', onPress: async () => { await saveCreds(creds); onDone(user); } },
+      ]);
+    } else onDone(user);
+  };
+  const go = async () => {
+    setBusy(true);
+    try { const user = await doLogin(server, u, p); await finish(user, { server: server.trim(), username: u.trim(), password: p }); }
+    catch (e) { Alert.alert('Sign in failed', netMsg(e)); }
+    setBusy(false);
+  };
+  const bio = useCallback(async () => {
+    const creds = await loadCreds(); if (!creds) return;
+    if (!(await bioPrompt())) return;
+    setBusy(true);
+    try { onDone(await doLogin(creds.server, creds.username, creds.password)); }
+    catch (e) { Alert.alert('Sign in failed', netMsg(e) + (e.status === 401 ? '\nYour password changed. Sign in with it once more.' : '')); if (e.status === 401) { await clearCreds(); onForget(); } }
+    setBusy(false);
+  }, []);
+  useEffect(() => { bioAvailable().then(setBioOk); }, []);
+  useEffect(() => { if (hasCreds && !tried.current) { tried.current = true; bio(); } }, [hasCreds]);
+
+  return (
+    <Screen>
+      <ScrollView contentContainerStyle={{ padding: 24, paddingTop: 0 }} keyboardShouldPersistTaps="handled">
+        <Title sub="Sign in to continue">WELCOME</Title>
+        {hasCreds && bioOk ? <Btn label="Sign in with fingerprint" onPress={bio} busy={busy} style={{ marginBottom: 18 }} /> : null}
+        <Text style={s.label}>Username</Text>
+        <TextInput style={s.input} value={u} onChangeText={setU} autoCapitalize="none" autoCorrect={false} />
+        <Text style={s.label}>Password</Text>
+        <TextInput style={s.input} value={p} onChangeText={setP} secureTextEntry />
+        {showServer ? <>
+          <Text style={s.label}>Server address</Text>
+          <TextInput style={s.input} value={server} onChangeText={setServer} autoCapitalize="none" autoCorrect={false} keyboardType="url" />
+        </> : <TouchableOpacity onPress={() => setShowServer(true)}><Text style={s.link}>Change server address</Text></TouchableOpacity>}
+        <Btn label="Sign in" onPress={go} busy={busy} style={{ marginTop: 22 }} />
+        {hasCreds ? <TouchableOpacity onPress={async () => { await clearCreds(); onForget(); }}><Text style={s.link}>Turn off fingerprint sign-in</Text></TouchableOpacity> : null}
+      </ScrollView>
+    </Screen>
+  );
+}
+
+// ---------- days ----------
+function Days({ user, days, onPick, onLogout, onRefresh }) {
+  return (
+    <Screen right={<TouchableOpacity onPress={onLogout}><Text style={s.logout}>Logout</Text></TouchableOpacity>}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 40 }} refreshing={false}>
+        <View style={{ alignItems: 'center', marginTop: 50 }}>
+          <Text style={s.hero}>RECRUITMENT'26</Text>
+          <Text style={s.heroSub}>SELECT THE DAY</Text>
+          <Text style={s.hi}>Hi, {user.name}</Text>
+        </View>
+        <View style={s.dayGrid}>
+          {days.map(d => (
+            <TouchableOpacity key={d.day} activeOpacity={0.8} style={[s.dayBtn, !d.total && { opacity: 0.4 }]} onPress={() => onPick(d.day)}>
+              <Text style={s.dayT}>Day {d.day}</Text>
+              {d.mine_pending ? <View style={s.badge}><Text style={s.badgeT}>{d.mine_pending}</Text></View> : null}
+              {d.total ? <Text style={s.daySub}>{d.available} left</Text> : <Text style={s.daySub}>empty</Text>}
+            </TouchableOpacity>
+          ))}
+        </View>
+        <TouchableOpacity onPress={onRefresh}><Text style={[s.link, { marginTop: 24 }]}>Refresh</Text></TouchableOpacity>
+      </ScrollView>
+    </Screen>
+  );
+}
+
+// ---------- one day: my list ----------
+function DayView({ day, info, contacts, onBack, onOpen, onRequest, onGiveBack, refresh }) {
+  const [count, setCount] = useState('10');
+  const [mode, setMode] = useState('both');
+  const [busy, setBusy] = useState(false);
+  const mine = contacts.filter(c => c.day === day);
+  const done = mine.filter(c => c.feedback).length;
+  const pending = mine.length - done;
+  const request = async () => {
+    const n = parseInt(count, 10);
+    if (!n || n < 1) return Alert.alert('Enter how many people you want');
+    setBusy(true); await onRequest(n, mode); setBusy(false);
+  };
+  const giveBack = () => Alert.alert('Give back', `Give back the ${pending} people you have not finished? They go to someone else.`, [
+    { text: 'Cancel', style: 'cancel' }, { text: 'Give back', style: 'destructive', onPress: onGiveBack },
+  ]);
+  return (
+    <Screen onBack={onBack}>
+      <Title sub={`${done} of ${mine.length} done`}>{`Day ${day}`}</Title>
+      <View style={s.modeRow}>
+        {MODES.map(([k, label]) => (
+          <TouchableOpacity key={k} activeOpacity={0.8} onPress={() => setMode(k)} style={[s.modeBtn, mode === k && s.modeOn]}>
+            <Text style={[s.modeT, mode === k && { color: '#fff' }]}>{label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      <View style={s.reqRow}>
+        <TextInput style={[s.input, { width: 76, textAlign: 'center' }]} value={count} onChangeText={t => setCount(t.replace(/\D/g, ''))} keyboardType="number-pad" />
+        <Btn label={`Get ${count || 0} people`} onPress={request} busy={busy} disabled={!info || !info.available} style={{ flex: 1, marginTop: 0 }} />
+      </View>
+      <View style={s.quick}>
+        {['5', '10', '30', '50'].map(n => <TouchableOpacity key={n} onPress={() => setCount(n)} style={[s.quickBtn, count === n && s.modeOn]}><Text style={[s.modeT, count === n && { color: '#fff' }]}>{n}</Text></TouchableOpacity>)}
+      </View>
+      <Text style={s.hint}>{info ? `${info.available} people available for you in this day` : ''}</Text>
+      <View style={s.table}>
+        <View style={s.thead}><Text style={[s.th, { flex: 1 }]}>Name</Text><Text style={s.th}>Status</Text></View>
+        <FlatList data={mine} keyExtractor={c => String(c.id)} refreshing={false} onRefresh={refresh}
+          ListEmptyComponent={<Text style={s.empty}>No people yet. Choose how you want to work and tap "Get people".</Text>}
+          renderItem={({ item, index }) => (
+            <TouchableOpacity activeOpacity={0.7} onPress={() => onOpen(item.id)} style={[s.tr, index % 2 === 1 && { backgroundColor: C.row }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.td}>{item.name}</Text>
+                <Text style={s.tdPhone}>{item.phone}  ·  {modeLabel(item.mode) || ''}</Text>
+              </View>
+              <View style={s.pill}><Text style={s.pillT}>{fbLabel(item.feedback) || 'Pending'}</Text></View>
+              <View style={[s.check, !item.feedback && s.checkOff]}>{item.feedback ? <Text style={s.checkT}>✓</Text> : null}</View>
+            </TouchableOpacity>
+          )} />
+      </View>
+      {pending > 0 ? <TouchableOpacity onPress={giveBack} style={{ marginBottom: 14 }}><Text style={s.link}>I can't continue, give back {pending} pending</Text></TouchableOpacity> : <View style={{ height: 6 }} />}
+    </Screen>
+  );
+}
+
+// ---------- one person ----------
+function Person({ c, list, onBack, onChange, onOpen, onGiveBack }) {
+  const [comment, setComment] = useState(c.comment || '');
+  const [asked, setAsked] = useState(false);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { setComment(c.comment || ''); setAsked(false); }, [c.id]);
+  // when you come back from the phone/WhatsApp, feedback is right here
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', st => { if (st === 'active' && asked) setAsked('back'); });
+    return () => sub.remove();
+  }, [asked]);
+
+  const save = async patch => {
+    setSaving(true);
+    try { onChange(await api('/contacts/' + c.id, 'PATCH', patch)); }
+    catch (e) { Alert.alert('Could not save', netMsg(e)); }
+    setSaving(false);
+  };
+  const call = () => { setAsked(true); api('/contacts/' + c.id + '/log', 'POST', { channel: 'call' }).catch(() => {}); Linking.openURL('tel:' + c.phone.replace(/\s/g, '')); };
+  const wa = () => {
+    setAsked(true);
+    api('/contacts/' + c.id + '/log', 'POST', { channel: 'whatsapp' }).catch(() => {});
+    Linking.openURL('https://wa.me/' + c.wa_phone + '?text=' + encodeURIComponent(c.message || '')).catch(() => Alert.alert('WhatsApp', 'Could not open WhatsApp'));
+  };
+  const idx = list.findIndex(x => x.id === c.id);
+  const next = list.slice(idx + 1).find(x => !x.feedback) || list.find(x => !x.feedback && x.id !== c.id);
+  const extras = Object.entries(c.extra || {});
+
+  return (
+    <Screen onBack={onBack}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 0, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+          <Title sub={c.phone}>{c.name}</Title>
+          {extras.length ? <View style={s.infoBox}>{extras.map(([k, v]) => <Text key={k} style={s.infoT}><Text style={{ fontWeight: '700' }}>{k}: </Text>{v}</Text>)}</View> : null}
+          <View style={s.reqRow}>
+            {c.mode !== 'whatsapp' ? <Btn label="Call" onPress={call} style={{ flex: 1, marginTop: 0 }} /> : null}
+            {c.mode !== 'call' ? <Btn label="WhatsApp" onPress={wa} outline={c.mode !== 'whatsapp'} style={{ flex: 1, marginTop: 0 }} /> : null}
+          </View>
+          {c.message && c.mode !== 'call' ? <View style={s.msgBox}><Text style={s.msgLabel}>Message that will be sent</Text><Text style={s.msgT}>{c.message}</Text></View> : null}
+
+          <Text style={[s.section, asked === 'back' && !c.feedback && { color: '#B3261E' }]}>{asked === 'back' && !c.feedback ? 'How did it go?' : 'Feedback'}</Text>
+          <View style={s.fbGrid}>
+            {FB.map(([k, label]) => {
+              const on = c.feedback === k;
+              return (
+                <TouchableOpacity key={k} activeOpacity={0.8} style={[s.fb, on && s.fbOn]} onPress={() => save({ feedback: on ? null : k })}>
+                  <Text style={[s.fbT, on && { color: '#fff' }]}>{label}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <Text style={s.section}>Comment</Text>
+          <TextInput style={[s.input, { height: 110, textAlignVertical: 'top' }]} multiline value={comment} onChangeText={setComment} placeholder="Write a note (optional)" placeholderTextColor={C.soft} />
+          <Btn label={comment === (c.comment || '') ? 'Saved' : 'Save comment'} disabled={comment === (c.comment || '')} busy={saving} onPress={() => save({ comment })} style={{ marginTop: 12 }} />
+          {!c.feedback ? <TouchableOpacity onPress={() => Alert.alert('Give back', 'Give this person back so someone else can take them?', [{ text: 'Cancel', style: 'cancel' }, { text: 'Give back', style: 'destructive', onPress: onGiveBack }])}><Text style={s.link}>I can't do this one, give it back</Text></TouchableOpacity> : null}
+          {next ? <Btn label="Next person" outline onPress={() => onOpen(next.id)} style={{ marginTop: 12 }} /> : null}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </Screen>
+  );
+}
+
+// ---------- home (navigation) ----------
+function Home({ user, onLogout }) {
+  const [nav, setNav] = useState({ screen: 'days' });
+  const [days, setDays] = useState([]);
+  const [contacts, setContacts] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    try {
+      const [d, cs] = await Promise.all([api('/days'), api('/contacts/mine')]);
+      setDays(d); setContacts(cs);
+    } catch (e) { if (e.status === 401) return onLogout(); Alert.alert('Error', netMsg(e)); }
+    setLoading(false);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const back = useCallback(() => {
+    if (nav.screen === 'contact') { setNav({ screen: 'day', day: nav.day }); load(); return true; }
+    if (nav.screen === 'day') { setNav({ screen: 'days' }); load(); return true; }
+    return false;
+  }, [nav]);
+  useEffect(() => { const h = BackHandler.addEventListener('hardwareBackPress', back); return () => h.remove(); }, [back]);
+
+  const request = async (day, n, mode) => {
+    try {
+      const r = await api('/slots', 'POST', { count: n, day, mode });
+      if (r.granted < r.requested) Alert.alert('Done', `Only ${r.granted} people were left in this day.`);
+      await load();
+    } catch (e) { Alert.alert('No people added', netMsg(e)); }
+  };
+  const giveBack = async (path, then) => {
+    try { await api(path, 'POST'); await load(); then && then(); } catch (e) { Alert.alert('Could not give back', netMsg(e)); }
+  };
+  const update = u => setContacts(cs => cs.map(x => x.id === u.id ? u : x));
+
+  if (loading) return <Screen><ActivityIndicator style={{ marginTop: 80 }} color={C.red} /></Screen>;
+  if (nav.screen === 'contact') {
+    const c = contacts.find(x => x.id === nav.id);
+    if (c) return <Person c={c} list={contacts.filter(x => x.day === nav.day)} onBack={back} onChange={update} onOpen={id => setNav({ screen: 'contact', day: nav.day, id })}
+      onGiveBack={() => giveBack('/contacts/' + c.id + '/giveback', () => setNav({ screen: 'day', day: nav.day }))} />;
+  }
+  if (nav.screen === 'day' || nav.screen === 'contact')
+    return <DayView day={nav.day} info={days.find(d => d.day === nav.day)} contacts={contacts} onBack={back}
+      onOpen={id => setNav({ screen: 'contact', day: nav.day, id })} onRequest={(n, m) => request(nav.day, n, m)} onGiveBack={() => giveBack('/days/' + nav.day + '/giveback')} refresh={load} />;
+  return <Days user={user} days={days} onPick={d => setNav({ screen: 'day', day: d })} onLogout={onLogout} onRefresh={load} />;
+}
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [ready, setReady] = useState(false);
+  const [hasCreds, setHasCreds] = useState(false);
+  useEffect(() => {
+    (async () => {
+      try {
+        const creds = await loadCreds();
+        if (creds) setHasCreds(true);               // fingerprint sign-in is on: show login, it prompts right away
+        else {
+          const [[, server], [, token]] = await AsyncStorage.multiGet(['server', 'token']);
+          if (server && token) { SERVER = server; TOKEN = token; setUser(await api('/me')); }
+        }
+      } catch {}
+      setReady(true);
+    })();
+  }, []);
+  const logout = async () => { TOKEN = ''; await AsyncStorage.removeItem('token'); setHasCreds(!!(await loadCreds())); setUser(null); };
+  if (!ready) return <View style={s.screen}><ActivityIndicator style={{ marginTop: 120 }} color={C.red} /></View>;
+  return (<>
+    <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+    {user ? <Home user={user} onLogout={logout} /> : <Login onDone={setUser} hasCreds={hasCreds} onForget={() => setHasCreds(false)} />}
+  </>);
+}
+
+const s = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: C.bg, paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 40 },
+  bgArt: { position: 'absolute', left: 0, right: 0, bottom: 0, top: 0, width: '100%', height: '100%', opacity: 0.55 },
+  top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingTop: 6, paddingBottom: 6 },
+  logo: { width: 56, height: 54 },
+  backBtn: { paddingRight: 10, paddingVertical: 2 }, backT: { fontSize: 38, color: C.red, lineHeight: 40, fontWeight: '700' },
+  logout: { color: C.red, fontWeight: '700', fontSize: 15, padding: 8 },
+  title: { fontSize: 34, fontWeight: '800', color: C.red, textAlign: 'center', textShadowColor: 'rgba(0,0,0,0.25)', textShadowOffset: { width: 1, height: 2 }, textShadowRadius: 3 },
+  sub: { fontSize: 18, color: C.red, marginTop: 6, textAlign: 'center' },
+  hero: { fontSize: 30, fontWeight: '800', letterSpacing: 5, color: C.red, textShadowColor: 'rgba(0,0,0,0.25)', textShadowOffset: { width: 1, height: 2 }, textShadowRadius: 3 },
+  heroSub: { fontSize: 17, letterSpacing: 3, color: C.red, marginTop: 26 },
+  hi: { color: C.red, marginTop: 10, opacity: 0.75 },
+  dayGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 14, marginTop: 36, paddingHorizontal: 20 },
+  dayBtn: { width: 104, height: 84, borderRadius: 22, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', elevation: 4 },
+  dayT: { color: '#fff', fontSize: 19, fontWeight: '500' }, daySub: { color: '#F8E2D4', fontSize: 12, marginTop: 4 },
+  badge: { position: 'absolute', top: -8, right: -6, minWidth: 26, height: 26, borderRadius: 13, backgroundColor: '#fff', borderWidth: 2, borderColor: C.red, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
+  badgeT: { color: C.red, fontWeight: '800', fontSize: 12 },
+  label: { marginTop: 14, marginBottom: 6, color: C.red, fontWeight: '700', fontSize: 15 },
+  input: { backgroundColor: '#fff', borderWidth: 2, borderColor: C.line, borderRadius: 14, padding: 12, fontSize: 16, color: '#2a0405' },
+  btn: { backgroundColor: C.red, borderRadius: 16, paddingVertical: 15, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center', marginTop: 20 },
+  btnOutline: { backgroundColor: '#fff', borderWidth: 2, borderColor: C.red },
+  btnT: { color: '#fff', fontWeight: '700', fontSize: 17 },
+  link: { color: C.red, textDecorationLine: 'underline', textAlign: 'center', marginTop: 16, fontSize: 14 },
+  reqRow: { flexDirection: 'row', gap: 10, alignItems: 'center', paddingHorizontal: 16 },
+  hint: { color: C.red, opacity: 0.75, textAlign: 'center', marginTop: 8, marginBottom: 10, fontSize: 13 },
+  table: { flex: 1, marginHorizontal: 14, marginBottom: 90 > 0 ? 24 : 0, borderWidth: 2, borderColor: C.line, borderRadius: 20, overflow: 'hidden', backgroundColor: 'rgba(248,226,212,0.92)' },
+  thead: { flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 2, borderBottomColor: C.line },
+  th: { color: C.red, fontWeight: '800', fontSize: 17 },
+  tr: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, gap: 8 },
+  td: { color: C.red, fontSize: 17 }, tdPhone: { color: C.red, opacity: 0.6, fontSize: 13, marginTop: 2 },
+  pill: { borderWidth: 1.5, borderColor: C.red, borderRadius: 10, backgroundColor: '#fff', paddingHorizontal: 10, paddingVertical: 7 },
+  pillT: { color: C.red, fontWeight: '700', fontSize: 13 },
+  check: { width: 34, height: 34, borderRadius: 7, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center' },
+  checkOff: { backgroundColor: 'transparent', borderWidth: 2, borderColor: C.red },
+  checkT: { color: '#fff', fontSize: 22, fontWeight: '800' },
+  empty: { textAlign: 'center', color: C.red, padding: 30, opacity: 0.7 },
+  infoBox: { backgroundColor: 'rgba(255,255,255,0.7)', borderRadius: 14, padding: 12, marginBottom: 14, borderWidth: 1.5, borderColor: C.line },
+  infoT: { color: C.red, fontSize: 15, marginVertical: 1 },
+  msgBox: { marginTop: 14, backgroundColor: 'rgba(255,255,255,0.7)', borderRadius: 14, padding: 12, borderWidth: 1.5, borderColor: C.line },
+  msgLabel: { color: C.red, fontWeight: '700', fontSize: 12, marginBottom: 4, opacity: 0.8 }, msgT: { color: '#2a0405', fontSize: 15 },
+  section: { color: C.red, fontWeight: '800', fontSize: 20, marginTop: 22, marginBottom: 10 },
+  modeRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, marginBottom: 12 },
+  modeBtn: { flex: 1, paddingVertical: 11, borderRadius: 14, borderWidth: 2, borderColor: C.red, backgroundColor: '#fff', alignItems: 'center' },
+  modeOn: { backgroundColor: C.red }, modeT: { color: C.red, fontWeight: '700', fontSize: 14 },
+  quick: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, marginTop: 10 },
+  quickBtn: { flex: 1, paddingVertical: 7, borderRadius: 12, borderWidth: 1.5, borderColor: C.red, backgroundColor: '#fff', alignItems: 'center' },
+  fbGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  fb: { width: '48%', paddingVertical: 16, borderRadius: 16, backgroundColor: '#fff', borderWidth: 2, borderColor: C.red, alignItems: 'center' },
+  fbOn: { backgroundColor: C.red }, fbT: { color: C.red, fontWeight: '700', fontSize: 16 },
+});
