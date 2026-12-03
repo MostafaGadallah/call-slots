@@ -163,19 +163,109 @@ function Events() {
 
 function Members() {
   const [users, setUsers] = useState([]); const [f, setF] = useState({ name: '', username: '', password: '', role: 'member' }); const [err, setErr] = useState('');
+  const [codes, setCodes] = useState(null); const [sel, setSel] = useState({}); const [dlg, setDlg] = useState(null); const [note, setNote] = useState('');
   const load = () => api('/users').then(setUsers); useEffect(() => { load(); }, []);
-  const add = async e => { e.preventDefault(); try { await api('/users', { method: 'POST', body: f }); setF({ name: '', username: '', password: '', role: 'member' }); setErr(''); load(); } catch (x) { setErr(x.message); } };
+  const add = async e => { e.preventDefault(); try { await api('/users', { method: 'POST', body: f }); setF({ name: '', username: '', password: '', role: 'member' }); setErr(''); load(); if (codes) setCodes(null); } catch (x) { setErr(x.message); } };
   const del = async id => { if (!confirm('Delete user?')) return; try { await api('/users/' + id, { method: 'DELETE' }); load(); } catch (x) { setErr(x.message); } };
+  const members = users.filter(u => u.role === 'member');
+  const chosen = members.filter(u => sel[u.id]).map(u => u.id);
+  const code = id => codes && (codes.find(c => c.id === id) || {}).code;
+  // one dialog for everything that needs the PM password: view codes, reset one, export CSV
+  const run = async password => {
+    if (dlg.kind === 'view') { setCodes(await api('/users/codes', { method: 'POST', body: { password } })); setNote(''); }
+    else if (dlg.kind === 'reset') {
+      const r = await api('/users/' + dlg.user.id + '/reset-password', { method: 'POST', body: { password } });
+      setNote(`New ${dlg.user.role === 'admin' ? 'password (shown only now)' : 'code'} for ${r.name} (${r.username}): ${r.password}`);
+      if (dlg.user.role === 'member') setCodes(await api('/users/codes', { method: 'POST', body: { password } }));
+    } else {
+      const r = await api('/users/credentials-export', { method: 'POST', body: { password, ids: chosen, all: dlg.all, regenerate: dlg.regenerate } });
+      const b = new Blob([r.csv], { type: 'text/csv;charset=utf-8' }); const a = document.createElement('a');
+      a.href = URL.createObjectURL(b); a.download = 'member-codes.csv'; a.click();
+      setNote(`Downloaded ${r.count} members.` + (r.missing ? ` ${r.missing} chose their own password and have no code in the file: regenerate to get one.` : ''));
+      if (dlg.regenerate) setCodes(await api('/users/codes', { method: 'POST', body: { password } }));
+    }
+    setDlg(null);
+  };
   return <>
     <form className="row" onSubmit={add}>
       <input placeholder="Full name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} />
       <input placeholder="Username" value={f.username} onChange={e => setF({ ...f, username: e.target.value })} />
-      <input placeholder="Password" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} />
+      <input placeholder="Password / code" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} />
       <select value={f.role} onChange={e => setF({ ...f, role: e.target.value })}><option value="member">Member</option><option value="admin">Admin</option></select>
       <button className="btn">Add user</button></form>
     <div className="err">{err}</div>
-    <table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th /></tr></thead>
-      <tbody>{users.map(u => <tr key={u.id}><td>{u.name}</td><td>{u.username}</td><td>{u.role}</td><td><button className="btn red" onClick={() => del(u.id)}>Delete</button></td></tr>)}</tbody></table>
+    <div className="row" style={{ margin: '12px 0' }}>
+      <button className="btn sec" onClick={() => setDlg({ kind: 'view' })}>Show member codes</button>
+      <button className="btn" onClick={() => setDlg({ kind: 'export', all: true })}>Download codes CSV (all members)</button>
+      <button className="btn" disabled={!chosen.length} onClick={() => setDlg({ kind: 'export', all: false })}>Download CSV ({chosen.length} selected)</button>
+      <button className="btn sec" disabled={!chosen.length} onClick={() => setDlg({ kind: 'export', all: false, regenerate: true })}>New codes for selected + CSV</button>
+    </div>
+    <small>Member codes are short random codes, stored encrypted so you can see and export them. Your own PM password is never stored in a readable way. If a member changes their own password, their code disappears here until you make a new one.</small>
+    {note ? <div className="card" style={{ margin: '12px 0', fontWeight: 700 }}>{note}</div> : null}
+    <table><thead><tr><th /><th>Name</th><th>Username</th><th>Role</th><th>Code</th><th /></tr></thead>
+      <tbody>{users.map(u => <tr key={u.id}>
+        <td>{u.role === 'member' ? <input type="checkbox" checked={!!sel[u.id]} onChange={e => setSel({ ...sel, [u.id]: e.target.checked })} /> : null}</td>
+        <td>{u.name}</td><td>{u.username}</td><td>{u.role}</td>
+        <td>{u.role !== 'member' ? '' : !codes ? <small>hidden</small> : code(u.id) ? <b style={{ fontFamily: 'monospace', userSelect: 'all', cursor: 'copy' }} title="Click to select, then copy" onClick={() => navigator.clipboard && navigator.clipboard.writeText(code(u.id))}>{code(u.id)}</b> : <small>own password</small>}</td>
+        <td><button className="btn sec" onClick={() => setDlg({ kind: 'reset', user: u })}>Forgot / new password</button> <button className="btn red" onClick={() => del(u.id)}>Delete</button></td></tr>)}</tbody></table>
+    {dlg ? <PmPassword title={dlg.kind === 'view' ? 'Show member codes' : dlg.kind === 'reset' ? `New password for ${dlg.user.name}` : dlg.regenerate ? 'Make NEW codes and download CSV' : 'Download member codes CSV'}
+      hint={dlg.kind === 'reset' ? (dlg.user.role === 'admin' ? 'A new strong password is made and shown once. The old one stops working.' : 'A new 5-character code is made. The old one stops working.') : dlg.regenerate ? 'Old codes of the selected members stop working.' : 'Type your PM password to continue.'}
+      onCancel={() => setDlg(null)} onSubmit={run} /> : null}
+  </>;
+}
+
+function PmPassword({ title, hint, onSubmit, onCancel }) {
+  const [p, setP] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const go = async e => { e.preventDefault(); setBusy(true); try { await onSubmit(p); } catch (x) { setErr(x.message); } setBusy(false); };
+  return <div className="modal"><form className="dialog" onSubmit={go}>
+    <h3>{title}</h3><p><small>{hint}</small></p>
+    <input type="password" placeholder="Your PM password" value={p} onChange={e => setP(e.target.value)} autoFocus />
+    <div className="err">{err}</div>
+    <div className="row"><button className="btn" disabled={busy || !p}>Continue</button><button type="button" className="btn sec" onClick={onCancel}>Cancel</button></div>
+  </form></div>;
+}
+
+function Account() {
+  const [f, setF] = useState({ current: '', next: '', again: '' }); const [msg, setMsg] = useState(''); const [err, setErr] = useState('');
+  const go = async e => {
+    e.preventDefault(); setErr(''); setMsg('');
+    if (f.next !== f.again) return setErr('The two new passwords are not the same');
+    try { await api('/me/password', { method: 'POST', body: { current: f.current, next: f.next } }); setMsg('Password changed.'); setF({ current: '', next: '', again: '' }); } catch (x) { setErr(x.message); }
+  };
+  return <form className="dialog" style={{ maxWidth: 420 }} onSubmit={go}><h3>Change my password</h3>
+    <input type="password" placeholder="Current password" value={f.current} onChange={e => setF({ ...f, current: e.target.value })} />
+    <input type="password" placeholder="New password (8+ characters)" value={f.next} onChange={e => setF({ ...f, next: e.target.value })} />
+    <input type="password" placeholder="New password again" value={f.again} onChange={e => setF({ ...f, again: e.target.value })} />
+    <div className="err">{err}</div>{msg ? <div style={{ color: '#1a7f37', fontWeight: 700 }}>{msg}</div> : null}
+    <button className="btn" disabled={!f.current || !f.next}>Change</button>
+    <p><small>Your password is stored as a one-way hash. If you forget it, stop the server and ask whoever runs it to reset it.</small></p></form>;
+}
+
+function Ranking() {
+  const [events] = useEvents(); const [ev, setEv] = useState(''); const [period, setPeriod] = useState(''); const [d, setD] = useState(null); const [err, setErr] = useState('');
+  useEffect(() => {
+    const since = period === 'today' ? new Date().toISOString().slice(0, 10) : period === 'week' ? new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10) : '';
+    api('/ranking?' + new URLSearchParams({ ...(ev ? { event_id: ev } : {}), ...(since ? { since } : {}) })).then(setD).catch(e => setErr(e.message));
+  }, [ev, period]);
+  if (err) return <div className="err">{err}</div>; if (!d) return 'Loading...';
+  const max = Math.max(1, ...d.members.map(m => m.actions));
+  return <>
+    <div className="row" style={{ marginBottom: 12 }}>
+      <select value={ev} onChange={e => setEv(e.target.value)}><option value="">All events</option>{events.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select>
+      <select value={period} onChange={e => setPeriod(e.target.value)}><option value="">All time</option><option value="today">Today (UTC)</option><option value="week">Last 7 days</option></select>
+    </div>
+    <div className="cards">
+      <div className="card"><b>{d.totals.calls}</b><span>Calls made</span></div>
+      <div className="card"><b>{d.totals.whatsapps}</b><span>WhatsApps opened</span></div>
+      <div className="card"><b>{d.totals.done}</b><span>People with a result</span></div>
+      <div className="card"><b>{d.totals.confirmed}</b><span>Confirmed</span></div>
+    </div>
+    <table><thead><tr><th>#</th><th>Member</th><th>Activity</th><th>Calls</th><th>WhatsApps</th><th>People</th><th>Done</th><th>Confirmed</th><th>Declined</th><th>Not sure</th><th>Waiting</th><th>No answer / wrong #</th><th>Confirm rate</th></tr></thead>
+      <tbody>{d.members.map(m => <tr key={m.id}>
+        <td><b>{m.rank}</b></td><td>{m.name} <small>({m.username})</small></td>
+        <td style={{ minWidth: 140 }}><div style={{ background: '#6f0708', height: 10, borderRadius: 5, width: Math.round(100 * m.actions / max) + '%' }} /></td>
+        <td>{m.calls}</td><td>{m.whatsapps}</td><td>{m.people}</td><td>{m.done}</td><td>{m.confirmed}</td><td>{m.declined}</td><td>{m.not_sure}</td><td>{m.waiting}</td><td>{m.unreachable}</td><td>{m.confirm_rate}%</td></tr>)}</tbody></table>
+    <small>Calls and WhatsApps are counted when a member presses the Call or WhatsApp button. Ranked by calls + WhatsApps, then by results entered. Results are for the people the member took (the event filter applies; the period filter applies to calls and WhatsApps only).</small>
   </>;
 }
 
@@ -300,7 +390,7 @@ function Export() {
   </>;
 }
 
-const TABS = { Overview, Report, Events, Contacts, 'Upload CSV': Upload, Members, 'WhatsApp message': Messages, Export };
+const TABS = { Overview, Ranking, Report, Events, Contacts, 'Upload CSV': Upload, Members, 'WhatsApp message': Messages, Export, Account };
 
 export default function App() {
   const [user, setUser] = useState(null); const [tab, setTab] = useState(decodeURIComponent(location.hash.slice(1)) in TABS ? decodeURIComponent(location.hash.slice(1)) : 'Overview'); const [ready, setReady] = useState(false);

@@ -185,12 +185,105 @@ function Days({ user, eventName, days, onBack, onPick, onLogout, onRefresh }) {
   );
 }
 
+// ---------- auto-sender: opens the next person's WhatsApp chat on a timer; YOU still tap Send every time ----------
+const AUTO_INTERVALS = [10, 15, 20, 30, 45, 60];
+const AUTO_DEFAULT_INTERVAL = 20;   // seconds
+const AUTO_HARD_CAP = 50;           // never more than this many chats per day, however you set it
+const AUTO_LEAD = 5;                // seconds to get split screen ready before the first chat opens
+const todayKey = () => 'auto_opened_' + new Date().toISOString().slice(0, 10);
+
+function AutoSender({ list, onBack, refresh }) {
+  const [interval, setIv] = useState(AUTO_DEFAULT_INTERVAL);
+  const [maxN, setMaxN] = useState(20);
+  const [openedToday, setOpenedToday] = useState(0);
+  const [phase, setPhase] = useState('setup');       // setup | running | paused | done
+  const [idx, setIdx] = useState(0);                 // how many chats were opened in this run
+  const [left, setLeft] = useState(0);               // seconds until the next chat opens
+  const [why, setWhy] = useState('');
+  const queue = useRef([]); const st = useRef({ idx: 0, left: 0, phase: 'setup', opened: 0 });
+  const timer = useRef(null);
+  useEffect(() => { AsyncStorage.getItem(todayKey()).then(v => setOpenedToday(parseInt(v || '0', 10) || 0)); return () => clearInterval(timer.current); }, []);
+  const remainingToday = Math.max(0, AUTO_HARD_CAP - openedToday);
+  const total = Math.min(maxN, remainingToday, list.length);
+
+  const stop = reason => { clearInterval(timer.current); st.current.phase = 'done'; setPhase('done'); setWhy(reason); refresh && refresh(); };
+  const openNext = async () => {
+    const c = queue.current[st.current.idx];
+    if (!c || st.current.idx >= queue.current.length) return stop('All people in this run were opened.');
+    try {
+      await Linking.openURL('https://wa.me/' + c.wa_phone + '?text=' + encodeURIComponent(c.message || ''));
+    } catch { return stop('WhatsApp could not be opened. Stopped.'); }
+    api('/contacts/' + c.id + '/log', 'POST', { channel: 'whatsapp' }).catch(() => {});
+    st.current.idx += 1; st.current.opened += 1; setIdx(st.current.idx);
+    const n = openedToday + st.current.opened; AsyncStorage.setItem(todayKey(), String(n)); setOpenedToday(n);
+    if (st.current.idx >= queue.current.length) { st.current.left = interval; setLeft(interval); st.current.finalWait = true; }
+    else { st.current.left = interval; setLeft(interval); }
+  };
+  const tick = () => {
+    if (st.current.phase !== 'running') return;
+    if (st.current.left > 1) { st.current.left -= 1; setLeft(st.current.left); return; }
+    if (st.current.finalWait) return stop('All people in this run were opened.');
+    openNext();
+  };
+  const start = () => {
+    queue.current = list.slice(0, total); st.current = { idx: 0, left: AUTO_LEAD, phase: 'running', opened: 0 };
+    setIdx(0); setLeft(AUTO_LEAD); setPhase('running'); setWhy('');
+    clearInterval(timer.current); timer.current = setInterval(tick, 1000);
+  };
+  const confirmStart = () => Alert.alert('Before you start',
+    `WhatsApp can ban numbers that send many messages fast. Going over about 50 people can get your number banned.\n\nThis run: ${total} people, one every ${interval} seconds. You must tap Send in WhatsApp for each one. Continue?`,
+    [{ text: 'Cancel', style: 'cancel' }, { text: 'Start', onPress: start }]);
+  const pause = () => { st.current.phase = st.current.phase === 'running' ? 'paused' : 'running'; setPhase(st.current.phase); };
+  const next = queue.current[idx];
+
+  return (
+    <Screen onBack={() => { clearInterval(timer.current); onBack(); }}>
+      <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 0, paddingBottom: 40 }}>
+        <Title sub="Opens each WhatsApp chat for you. You tap Send.">Auto-sender</Title>
+        {phase === 'setup' ? <>
+          <View style={[s.infoBox, { borderColor: '#B3261E', backgroundColor: '#FDECEA' }]}>
+            <Text style={[s.infoT, { color: '#B3261E', fontWeight: '800' }]}>Warning: risk of a WhatsApp ban</Text>
+            <Text style={s.infoT}>Sending messages to more than about {AUTO_HARD_CAP} people can get your WhatsApp number banned. This tool stops by itself at {AUTO_HARD_CAP} chats a day. It never sends anything: you must tap Send in WhatsApp every time.</Text>
+          </View>
+          <Text style={s.section}>How to use</Text>
+          <Text style={s.hint}>1. Put your phone in split screen: this app on one side, WhatsApp on the other.{'\n'}2. Tap Start. After {AUTO_LEAD} seconds the first chat opens with the message filled in.{'\n'}3. Tap Send in WhatsApp. The next chat opens by itself after the time you choose.</Text>
+          <Text style={s.section}>Seconds between chats</Text>
+          <View style={s.quick}>{AUTO_INTERVALS.map(n => <TouchableOpacity key={n} onPress={() => setIv(n)} style={[s.quickBtn, interval === n && s.modeOn]}><Text style={[s.modeT, interval === n && { color: '#fff' }]}>{n}s</Text></TouchableOpacity>)}</View>
+          <Text style={s.hint}>Default {AUTO_DEFAULT_INTERVAL}s. Longer is safer.</Text>
+          <Text style={s.section}>How many people this run</Text>
+          <View style={s.quick}>{[10, 20, 30, 50].map(n => <TouchableOpacity key={n} onPress={() => setMaxN(n)} style={[s.quickBtn, maxN === n && s.modeOn]}><Text style={[s.modeT, maxN === n && { color: '#fff' }]}>{n}</Text></TouchableOpacity>)}</View>
+          <Text style={s.hint}>{list.length} people are waiting for a WhatsApp. Opened today: {openedToday} of {AUTO_HARD_CAP} allowed.</Text>
+          <Btn label={remainingToday ? `Start: ${total} people, every ${interval}s` : 'Daily limit reached'} disabled={!total} onPress={confirmStart} style={{ marginTop: 16 }} />
+        </> : null}
+        {phase === 'running' || phase === 'paused' ? <>
+          <View style={s.msgBox}>
+            <Text style={s.msgLabel}>{phase === 'paused' ? 'Paused' : idx === 0 ? 'Starting. Get split screen ready.' : 'Tap Send in WhatsApp now'}</Text>
+            <Text style={[s.msgT, { fontSize: 44, fontWeight: '800', textAlign: 'center' }]}>{left}s</Text>
+            <Text style={s.msgT}>{idx} of {queue.current.length} opened{queue.current[idx] ? `. Next: ${queue.current[idx].name}` : '. Last one is open.'}</Text>
+          </View>
+          <View style={s.reqRow}>
+            <Btn label={phase === 'paused' ? 'Resume' : 'Pause'} outline onPress={pause} style={{ flex: 1 }} />
+            <Btn label="STOP" onPress={() => stop('Stopped by you.')} style={{ flex: 1, backgroundColor: '#B3261E' }} />
+          </View>
+          <Text style={s.hint}>Opened today: {openedToday} of {AUTO_HARD_CAP}. The app counts chats it opened, not messages you actually sent.</Text>
+        </> : null}
+        {phase === 'done' ? <>
+          <View style={s.msgBox}><Text style={s.msgLabel}>Finished</Text><Text style={s.msgT}>{why} {st.current.opened} chats were opened. Open each person to set the result (Confirmed, Waiting for reply...).</Text></View>
+          <Btn label="Back to my list" onPress={onBack} style={{ marginTop: 16 }} />
+        </> : null}
+      </ScrollView>
+    </Screen>
+  );
+}
+
 // ---------- one day: my list ----------
 function DayView({ day, eventId, eventName, info, contacts, onBack, onOpen, onRequest, onGiveBack, refresh }) {
   const [count, setCount] = useState('10');
   const [mode, setMode] = useState('both');
   const [busy, setBusy] = useState(false);
+  const [auto, setAuto] = useState(false);
   const mine = contacts.filter(c => c.day === day && c.event_id === eventId);
+  const waList = mine.filter(c => !c.feedback && c.mode !== 'call' && c.wa_phone);
   // free people, plus people another member could not finish on the other channel (calls-only / WhatsApp-only requests)
   const extra = !info ? 0 : mode === 'call' ? info.handoff_call : mode === 'whatsapp' ? info.handoff_whatsapp : 0;
   const availableNow = info ? info.available + extra : 0;
@@ -204,6 +297,7 @@ function DayView({ day, eventId, eventName, info, contacts, onBack, onOpen, onRe
   const giveBack = () => Alert.alert('Give back', `Give back the ${pending} people you have not finished? They go to someone else.`, [
     { text: 'Cancel', style: 'cancel' }, { text: 'Give back', style: 'destructive', onPress: onGiveBack },
   ]);
+  if (auto) return <AutoSender list={waList} onBack={() => { setAuto(false); refresh(); }} refresh={refresh} />;
   return (
     <Screen onBack={onBack}>
       <Title sub={`${eventName ? eventName + '  ·  ' : ''}${done} of ${mine.length} done`}>{`Day ${day}`}</Title>
@@ -222,6 +316,7 @@ function DayView({ day, eventId, eventName, info, contacts, onBack, onOpen, onRe
         {['5', '10', '30', '50'].map(n => <TouchableOpacity key={n} onPress={() => setCount(n)} style={[s.quickBtn, count === n && s.modeOn]}><Text style={[s.modeT, count === n && { color: '#fff' }]}>{n}</Text></TouchableOpacity>)}
       </View>
       <Text style={s.hint}>{info ? `${availableNow} people available for you in this day${extra ? ` (${extra} were tried on the other channel by another member)` : ''}` : ''}</Text>
+      {waList.length ? <TouchableOpacity onPress={() => setAuto(true)} style={{ marginBottom: 8 }}><Text style={s.link}>Auto-sender: open {waList.length} WhatsApp chats one by one (optional)</Text></TouchableOpacity> : null}
       <View style={s.table}>
         <View style={s.thead}><Text style={[s.th, { flex: 1 }]}>Name</Text><Text style={s.th}>Status</Text></View>
         <FlatList data={mine} keyExtractor={c => String(c.id)} refreshing={false} onRefresh={refresh}

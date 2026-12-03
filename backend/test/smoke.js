@@ -1,3 +1,4 @@
+process.env.ADMIN_PASSWORD = 'admin123';
 const assert = require('assert');
 const { openDb } = require('../src/db');
 const { createApp } = require('../src/app');

@@ -29,7 +29,7 @@ cd backend
 npm start
 ```
 
-It listens on port 4000 and creates `backend/data.sqlite` automatically. First start creates an admin: **admin / admin123**. To choose your own:
+It listens on port 4000 and creates `backend/data.sqlite` automatically. First start creates the PM login **admin** with a **random 12-character password printed once in the console** (only its hash is stored, so save it). To choose your own instead:
 
 ```powershell
 $env:ADMIN_USER="pm"; $env:ADMIN_PASSWORD="MyStrongPass"; $env:JWT_SECRET="some-long-random-text"; npm start
@@ -47,7 +47,7 @@ cd dashboard
 npm run dev
 ```
 
-Open http://localhost:5173 and sign in with the admin account (admin / admin123).
+Open http://localhost:5173 and sign in with the PM account (the password printed on first start).
 
 1. **Members** tab: add one user per team member (role Member).
 2. **Events** tab: add each event (several can run at the same time). Members only see active events. With one active event the app skips the event choice.
@@ -94,3 +94,11 @@ In the app:
 ## API summary (for reference)
 
 `POST /api/login`, `GET /api/me`, `GET /api/days?event_id=`, `GET /api/events`, `POST /api/slots {count, day, mode, event_id}`, `GET /api/contacts/mine?day=`, `PATCH /api/contacts/:id {feedback, comment}`, `POST /api/contacts/:id/log {channel}`, `POST /api/contacts/:id/giveback`, `POST /api/days/:day/giveback`, PM only: `POST /api/events`, `PATCH /api/events/:id`, `POST /api/contacts/:id/delete {password, confirm}`, `POST /api/batches/:id/delete`, `GET /api/summary`, `GET /api/people`, `GET /api/slot-report(.csv|.xlsx)`, `POST /api/contacts/upload {filename, csv, day, event_id}`, `POST /api/contacts/reopen {day, feedback}`, `GET/POST/DELETE /api/users`, `GET/PUT /api/settings`, `GET /api/columns`, `GET /api/stats`, `GET /api/contacts`, `GET /api/report`, `GET /api/export.csv?day=`.
+
+
+## Passwords, ranking, auto-sender (v4)
+- **PM password**: random on first start, shown once, stored only as a bcrypt hash. Change it in the dashboard (Account tab). Old databases that still use `admin123` print a warning at start.
+- **Member codes**: short random codes (5 characters), stored **encrypted** (AES-256-GCM) so the PM can see, copy and export them (Members tab, asks for the PM password each time). The key is `CODE_KEY` if set, else a random `backend/data.key` file created next to the database (keep it with your backups; it is not in git). If a member changes their own password the stored code is erased and the PM can only make a new one. Login is rate limited (10 wrong tries per username, then 15 minutes lock).
+- **Ranking tab**: calls and WhatsApps per member (counted from the Call / WhatsApp button presses) and results, ranked by activity.
+- **Auto-sender** (mobile, optional, in a day's list): opens the next person's WhatsApp chat with the message filled in every 10-60 s (default 20 s). The member must tap Send in WhatsApp each time. Hard stop at 50 chats a day, Pause and STOP buttons, ban warning before start.
+- The dashboard works on phones and computers.

@@ -1,9 +1,43 @@
+const crypto = require('crypto');
+const fs = require('fs');
 const Database = require('better-sqlite3');
 const bcrypt = require('bcryptjs');
 const path = require('path');
 
+// 12 random characters, no look-alikes (no 0/O, 1/l/I)
+function randomPassword(len = 12) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  let out = '';
+  for (let i = 0; i < len; i++) out += chars[crypto.randomInt(chars.length)];
+  return out;
+}
+// Member codes are stored encrypted (AES-256-GCM) so the PM can view and export them. The key is CODE_KEY from the environment,
+// or a random key file (data.key) created next to the database. Admin passwords are never stored this way, only as bcrypt hashes.
+function loadAppKey(dbFile) {
+  if (process.env.CODE_KEY) return crypto.createHash('sha256').update(process.env.CODE_KEY).digest();
+  if (dbFile === ':memory:') return crypto.randomBytes(32);
+  const f = path.join(path.dirname(path.resolve(dbFile)), 'data.key');
+  try { const k = Buffer.from(fs.readFileSync(f, 'utf8').trim(), 'hex'); if (k.length === 32) return k; } catch {}
+  const k = crypto.randomBytes(32);
+  fs.writeFileSync(f, k.toString('hex'), { mode: 0o600 });
+  return k;
+}
+const encryptCode = (key, text) => {
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([c.update(String(text), 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), enc]).toString('base64');
+};
+const decryptCode = (key, b64) => {
+  try {
+    const b = Buffer.from(b64, 'base64'), d = crypto.createDecipheriv('aes-256-gcm', key, b.subarray(0, 12));
+    d.setAuthTag(b.subarray(12, 28));
+    return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+  } catch { return null; }
+};
 function openDb(file) {
-  const db = new Database(file || process.env.DB_FILE || path.join(__dirname, '..', 'data.sqlite'));
+  const dbFile = file || process.env.DB_FILE || path.join(__dirname, '..', 'data.sqlite');
+  const db = new Database(dbFile);
+  db.appKey = loadAppKey(dbFile);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   // repair databases hurt by the first v2 migration: renaming users to users_old made SQLite
@@ -96,6 +130,7 @@ function openDb(file) {
     if (!db.prepare(`PRAGMA table_info(${t})`).all().some(c => c.name === 'day')) db.exec(`ALTER TABLE ${t} ADD COLUMN day INTEGER NOT NULL DEFAULT 1`);
   }
   const addCol = (t, col, def) => { if (!db.prepare(`PRAGMA table_info(${t})`).all().some(c => c.name === col)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${def}`); };
+  addCol('users', 'code_enc', 'TEXT');
   addCol('slots', 'mode', "TEXT NOT NULL DEFAULT 'both'");
   addCol('contacts', 'mode', "TEXT");
   addCol('contacts', 'round', 'INTEGER NOT NULL DEFAULT 1');
@@ -121,11 +156,22 @@ function openDb(file) {
   const n = db.prepare('SELECT COUNT(*) c FROM users').get().c;
   if (n === 0) {
     const u = process.env.ADMIN_USER || 'admin';
-    const p = process.env.ADMIN_PASSWORD || 'admin123';
+    // no fixed default: a random password is made on first start, shown once here, and only its hash is stored
+    const generated = !process.env.ADMIN_PASSWORD;
+    const p = process.env.ADMIN_PASSWORD || randomPassword();
     db.prepare("INSERT INTO users(name,username,password_hash,role) VALUES(?,?,?, 'admin')")
       .run('PM Admin', u, bcrypt.hashSync(p, 10));
-    console.log(`Created first admin: ${u} / ${p}  (change it!)`);
+    if (generated) {
+      console.log('==============================================================');
+      console.log(` First start. PM login:  ${u}  /  ${p}`);
+      console.log(' This password is shown ONLY NOW. Save it. Change it later in the dashboard (Account tab).');
+      console.log('==============================================================');
+    } else console.log(`Created first admin: ${u} (password from ADMIN_PASSWORD)`);
+  } else {
+    // databases made by older versions may still have the old weak password
+    for (const a of db.prepare("SELECT username, password_hash FROM users WHERE role='admin'").all())
+      if (bcrypt.compareSync('admin123', a.password_hash)) console.log(`WARNING: admin "${a.username}" still uses the old default password. Change it in the dashboard (Account tab).`);
   }
   return db;
 }
-module.exports = { openDb };
+module.exports = { openDb, randomPassword, encryptCode, decryptCode };

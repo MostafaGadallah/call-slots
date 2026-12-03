@@ -2,7 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
-const { openDb } = require('./db');
+const { openDb, randomPassword, encryptCode, decryptCode } = require('./db');
 const { contactsFromCsv } = require('./csv');
 const { fillTemplate, placeholdersIn, norm } = require('./template');
 const { STATUSES, statusOf, slotReport, tally, slotReportCsv, slotReportXlsx } = require('./report');
@@ -15,7 +15,7 @@ const HANDOFF_FEEDBACK = ['no_answer', 'waiting', 'thinking'];
 // best result per person, first match wins (used in the summary)
 const OUTCOME_ORDER = ['will_come', 'attended', 'wont_come', 'answered', 'thinking', 'waiting', 'no_answer', 'wrong_number'];
 
-function createApp(db = openDb(), secret = process.env.JWT_SECRET || 'change-me-dev-secret') {
+function createApp(db = openDb(), secret = process.env.JWT_SECRET || (db.appKey ? db.appKey.toString('hex') : 'change-me-dev-secret')) {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '10mb' }));
@@ -62,15 +62,35 @@ function createApp(db = openDb(), secret = process.env.JWT_SECRET || 'change-me-
 
   app.get('/api/health', (req, res) => res.json({ ok: true }));
 
+  // login rate limit: 10 wrong tries per username and 60 per address, then locked for 15 minutes (member passwords are short codes, so this matters)
+  const fails = new Map(); const WINDOW = 15 * 60 * 1000;
+  const failState = k => { const f = fails.get(k); if (f && Date.now() - f.first > WINDOW) { fails.delete(k); return null; } return f || null; };
+  const locked = (k, max) => { const f = failState(k); return !!f && f.n >= max; };
+  const addFail = k => { const f = failState(k); if (f) f.n++; else fails.set(k, { n: 1, first: Date.now() }); };
   app.post('/api/login', wrap((req, res) => {
     const { username, password } = req.body || {};
+    const un = 'u:' + String(username || '').trim().toLowerCase(), ip = 'ip:' + (req.ip || '');
+    if (locked(un, 10) || locked(ip, 60)) return res.status(429).json({ error: 'Too many wrong tries. Wait 15 minutes and try again.' });
     const u = db.prepare('SELECT * FROM users WHERE username=?').get(String(username || '').trim());
-    if (!u || !bcrypt.compareSync(String(password || ''), u.password_hash)) return res.status(401).json({ error: 'Wrong username or password' });
+    if (!u || !bcrypt.compareSync(String(password || ''), u.password_hash)) { addFail(un); addFail(ip); return res.status(401).json({ error: 'Wrong username or password' }); }
+    fails.delete(un);
     const token = jwt.sign({ id: u.id }, secret, { expiresIn: '30d' });
     res.json({ token, user: { id: u.id, name: u.name, username: u.username, role: u.role } });
   }));
 
   app.get('/api/me', auth, (req, res) => res.json(req.user));
+
+  // anyone can change their own password (current password required)
+  app.post('/api/me/password', auth, wrap((req, res) => {
+    const { current, next } = req.body || {};
+    const row = db.prepare('SELECT password_hash FROM users WHERE id=?').get(req.user.id);
+    if (!row || !bcrypt.compareSync(String(current || ''), row.password_hash)) return res.status(403).json({ error: 'Current password is wrong' });
+    const minLen = req.user.role === 'admin' ? 8 : 5;
+    if (String(next || '').length < minLen) return res.status(400).json({ error: `New password must be at least ${minLen} characters` });
+    if (next === current) return res.status(400).json({ error: 'New password must be different' });
+    db.prepare('UPDATE users SET password_hash=?, code_enc=NULL WHERE id=?').run(bcrypt.hashSync(String(next), 10), req.user.id);
+    res.json({ ok: true });
+  }));
 
   // settings
   app.get('/api/settings', auth, (req, res) => {
@@ -111,12 +131,60 @@ function createApp(db = openDb(), secret = process.env.JWT_SECRET || 'change-me-
   app.get('/api/users', auth, admin, (req, res) => {
     res.json(db.prepare('SELECT id,name,username,role,created_at FROM users ORDER BY id').all());
   });
+  // PM re-types their own password before any reset
+  const confirmPm = (req, res) => {
+    const row = db.prepare('SELECT password_hash FROM users WHERE id=?').get(req.user.id);
+    if (!row || !bcrypt.compareSync(String((req.body || {}).password || ''), row.password_hash)) { res.status(403).json({ error: 'Wrong PM password' }); return false; }
+    return true;
+  };
+  // Members get a short random code (5 characters, proof of access only). It is stored ENCRYPTED so the PM can view and export it.
+  // The PM gets a strong 12-character password that is only ever stored as a hash and shown once.
+  // If a member changes their own password, the stored code is erased (the PM can no longer see it, only regenerate).
+  const setCode = (id, role, code) => {
+    const p = code || randomPassword(role === 'admin' ? 12 : 5);
+    db.prepare('UPDATE users SET password_hash=?, code_enc=? WHERE id=?').run(bcrypt.hashSync(p, 10), role === 'admin' ? null : encryptCode(db.appKey, p), id);
+    return p;
+  };
+  const csvQ = v => '"' + String(v).replace(/"/g, '""') + '"';
+  // forgot password: a new random one for any user, shown now (members: viewable later too)
+  app.post('/api/users/:id/reset-password', auth, admin, wrap((req, res) => {
+    if (!confirmPm(req, res)) return;
+    const u = db.prepare('SELECT id,name,username,role FROM users WHERE id=?').get(Number(req.params.id));
+    if (!u) return res.status(404).json({ error: 'No such user' });
+    if (u.id === req.user.id) return res.status(400).json({ error: 'Use "change my password" for your own account' });
+    res.json({ name: u.name, username: u.username, password: setCode(u.id, u.role) });
+  }));
+  // PM re-types their password to see the members' codes
+  app.post('/api/users/codes', auth, admin, wrap((req, res) => {
+    if (!confirmPm(req, res)) return;
+    res.json(db.prepare("SELECT id,name,username,code_enc FROM users WHERE role='member' ORDER BY name").all()
+      .map(m => ({ id: m.id, name: m.name, username: m.username, code: m.code_enc ? decryptCode(db.appKey, m.code_enc) : null })));
+  }));
+  // hand-over sheet (CSV) for the chosen members or all. Existing codes are exported as they are; regenerate:true makes fresh ones first.
+  // Members who set their own password have no viewable code: they are listed with a note unless you regenerate.
+  app.post('/api/users/credentials-export', auth, admin, wrap((req, res) => {
+    if (!confirmPm(req, res)) return;
+    const { ids, all, regenerate } = req.body || {};
+    let members = db.prepare("SELECT id,name,username,code_enc FROM users WHERE role='member' ORDER BY name").all();
+    if (!all) { const set = new Set((Array.isArray(ids) ? ids : []).map(Number)); members = members.filter(m => set.has(m.id)); }
+    if (!members.length) return res.status(400).json({ error: 'Choose at least one member' });
+    const lines = ['Name,Username,Code,Note']; let missing = 0;
+    db.transaction(() => {
+      for (const m of members) {
+        let code = regenerate ? setCode(m.id, 'member') : (m.code_enc ? decryptCode(db.appKey, m.code_enc) : null), note = '';
+        if (!code) { missing++; note = 'Member chose their own password. Regenerate to get a new code.'; }
+        lines.push([m.name, m.username, code || '', note].map(csvQ).join(','));
+      }
+    })();
+    res.json({ count: members.length, missing, csv: '\uFEFF' + lines.join('\r\n') + '\r\n' });
+  }));
   app.post('/api/users', auth, admin, wrap((req, res) => {
     const { name, username, password, role } = req.body || {};
     if (!name || !username || !password || String(password).length < 4) return res.status(400).json({ error: 'name, username and password (4+ chars) required' });
     if (db.prepare('SELECT 1 FROM users WHERE username=?').get(username)) return res.status(409).json({ error: 'Username already exists' });
     const r = db.prepare('INSERT INTO users(name,username,password_hash,role) VALUES(?,?,?,?)')
       .run(name, username.trim(), bcrypt.hashSync(String(password), 10), role === 'admin' ? 'admin' : 'member');
+    if (role !== 'admin') db.prepare('UPDATE users SET code_enc=? WHERE id=?').run(encryptCode(db.appKey, String(password)), r.lastInsertRowid);
     res.status(201).json({ id: r.lastInsertRowid });
   }));
   app.delete('/api/users/:id', auth, admin, wrap((req, res) => {
@@ -369,6 +437,31 @@ function createApp(db = openDb(), secret = process.env.JWT_SECRET || 'change-me-
       FROM users u LEFT JOIN contacts c ON c.assigned_to=u.id ${ev ? 'AND c.' + ev.slice(7) : ''} WHERE u.role='member' GROUP BY u.id ORDER BY u.name`).all();
     const byDay = db.prepare(`SELECT event_id, (SELECT name FROM events WHERE id=event_id) event_name, day, SUM(root_id IS NULL) total, SUM(assigned_to IS NOT NULL) assigned, SUM(feedback IS NOT NULL) done FROM contacts${ev} GROUP BY event_id, day ORDER BY event_id, day`).all();
     res.json({ totals: { total: totals.total || 0, unassigned: totals.unassigned || 0, assigned: totals.assigned || 0, with_feedback: totals.with_feedback || 0 }, byFeedback, byMember, byDay });
+  });
+
+  // who works most: calls and WhatsApps are counted from the real Call / WhatsApp button presses, results from feedback
+  app.get('/api/ranking', auth, admin, (req, res) => {
+    const evId = Number(req.query.event_id) || 0, since = String(req.query.since || '');
+    const ev = evId ? ' AND c.event_id=?' : '';
+    const sn = /^\d{4}-\d{2}-\d{2}$/.test(since) ? ' AND l.created_at>=?' : '';
+    const a1 = [...(evId ? [evId] : []), ...(sn ? [since] : [])];
+    const logs = db.prepare(`SELECT l.user_id, SUM(l.channel='call') calls, SUM(l.channel='whatsapp') whatsapps, COUNT(DISTINCT l.contact_id) people
+      FROM contact_log l JOIN contacts c ON c.id=l.contact_id WHERE 1=1${ev}${sn} GROUP BY l.user_id`).all(...a1);
+    const lb = new Map(logs.map(r => [r.user_id, r]));
+    const res2 = db.prepare(`SELECT c.assigned_to uid, COUNT(*) taken, SUM(c.feedback IS NOT NULL) done, SUM(c.feedback='will_come') confirmed,
+      SUM(c.feedback='wont_come') declined, SUM(c.feedback IN ('no_answer','wrong_number')) unreachable, SUM(c.feedback IN ('thinking','answered')) not_sure, SUM(c.feedback='waiting') waiting
+      FROM contacts c WHERE c.assigned_to IS NOT NULL${ev} GROUP BY c.assigned_to`).all(...(evId ? [evId] : []));
+    const rb = new Map(res2.map(r => [r.uid, r]));
+    const rows = db.prepare("SELECT id, name, username FROM users WHERE role='member'").all().map(u => {
+      const l = lb.get(u.id) || {}, r = rb.get(u.id) || {};
+      const calls = l.calls || 0, whatsapps = l.whatsapps || 0, taken = r.taken || 0, done = r.done || 0, confirmed = r.confirmed || 0;
+      return { id: u.id, name: u.name, username: u.username, calls, whatsapps, actions: calls + whatsapps, people: l.people || 0,
+        taken, done, confirmed, declined: r.declined || 0, not_sure: r.not_sure || 0, waiting: r.waiting || 0, unreachable: r.unreachable || 0,
+        confirm_rate: done ? Math.round((confirmed * 1000) / done) / 10 : 0 };
+    }).sort((a, b) => b.actions - a.actions || b.done - a.done || a.name.localeCompare(b.name));
+    let rank = 0, prev = null;
+    rows.forEach((r, i) => { const key = r.actions + ':' + r.done; if (key !== prev) { rank = i + 1; prev = key; } r.rank = rank; });
+    res.json({ members: rows, totals: rows.reduce((t, r) => ({ calls: t.calls + r.calls, whatsapps: t.whatsapps + r.whatsapps, done: t.done + r.done, confirmed: t.confirmed + r.confirmed }), { calls: 0, whatsapps: 0, done: 0, confirmed: 0 }) });
   });
 
   app.get('/api/contacts', auth, admin, (req, res) => {

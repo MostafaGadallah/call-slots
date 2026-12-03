@@ -4,7 +4,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "test": "node test/smoke.js && node test/migration.js && node test/v3.js"
+    "test": "node test/smoke.js && node test/migration.js && node test/v3.js && node test/v4.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
