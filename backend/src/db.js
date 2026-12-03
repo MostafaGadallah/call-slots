@@ -100,6 +100,18 @@ function openDb(file) {
   addCol('contacts', 'mode', "TEXT");
   addCol('contacts', 'round', 'INTEGER NOT NULL DEFAULT 1');
   addCol('contacts', 'released_by', 'INTEGER');
+  // events: several events can run at the same time, each with its own days and people.
+  // Old data goes into the first event. root_id marks a second work item for the same person (the other channel taken by another member).
+  db.exec(`CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')))`);
+  if (!db.prepare('SELECT 1 FROM events').get()) db.prepare("INSERT INTO events(id,name) VALUES(1,'Main event')").run();
+  addCol('batches', 'event_id', 'INTEGER NOT NULL DEFAULT 1');
+  addCol('slots', 'event_id', 'INTEGER NOT NULL DEFAULT 1');
+  addCol('contacts', 'event_id', 'INTEGER NOT NULL DEFAULT 1');
+  addCol('contacts', 'root_id', 'INTEGER');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_contacts_event_day ON contacts(event_id, day, assigned_to, id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_contacts_root ON contacts(root_id)');
+  db.prepare("UPDATE users SET name='PM Admin' WHERE name='BM Admin'").run();
   db.exec(`CREATE TABLE IF NOT EXISTS contact_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT, contact_id INTEGER NOT NULL REFERENCES contacts(id), round INTEGER NOT NULL,
     user_id INTEGER, mode TEXT, feedback TEXT, comment TEXT, reason TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`);
@@ -111,7 +123,7 @@ function openDb(file) {
     const u = process.env.ADMIN_USER || 'admin';
     const p = process.env.ADMIN_PASSWORD || 'admin123';
     db.prepare("INSERT INTO users(name,username,password_hash,role) VALUES(?,?,?, 'admin')")
-      .run('BM Admin', u, bcrypt.hashSync(p, 10));
+      .run('PM Admin', u, bcrypt.hashSync(p, 10));
     console.log(`Created first admin: ${u} / ${p}  (change it!)`);
   }
   return db;

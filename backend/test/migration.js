@@ -17,7 +17,7 @@ const V1 = `
   CREATE INDEX idx_contacts_unassigned ON contacts(assigned_to, id);
   CREATE TABLE contact_log (id INTEGER PRIMARY KEY AUTOINCREMENT, contact_id INTEGER NOT NULL REFERENCES contacts(id), user_id INTEGER NOT NULL REFERENCES users(id), channel TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-  INSERT INTO users(name,username,password_hash,role) VALUES ('BM','admin','x','admin'), ('Ali','ali','x','agent');
+  INSERT INTO users(name,username,password_hash,role) VALUES ('BM Admin','admin','x','admin'), ('Ali','ali','x','agent');
   INSERT INTO slots(user_id,requested,granted) VALUES (2,1,1);
   INSERT INTO batches(filename,uploaded_by,total) VALUES ('a.csv',1,1);
   INSERT INTO contacts(batch_id,name,phone,wa_phone,slot_id,assigned_to) VALUES (1,'P','0100','20100',1,2);
@@ -29,6 +29,9 @@ function check(file, label) {
   assert.deepStrictEqual(bad, [], `${label}: schema still mentions users_old`);
   assert.deepStrictEqual(db.pragma('foreign_key_check'), [], `${label}: foreign key violations`);
   assert.deepStrictEqual(db.prepare('SELECT username, role FROM users ORDER BY id').all(), [{ username: 'admin', role: 'admin' }, { username: 'ali', role: 'member' }]);
+  assert.equal(db.prepare("SELECT name FROM users WHERE username='admin'").get().name, 'PM Admin', `${label}: BM Admin renamed to PM Admin`);
+  assert.deepStrictEqual(db.prepare('SELECT id, name, active FROM events').all(), [{ id: 1, name: 'Main event', active: 1 }], `${label}: old data goes into one event`);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM contacts WHERE event_id=1 AND root_id IS NULL').get().c, 1, `${label}: contact is in the first event`);
   // the statements that used to crash: insert into every table that references users
   db.prepare("INSERT INTO users(name,username,password_hash,role) VALUES ('S','sara','x','member')").run();
   db.prepare('INSERT INTO batches(filename,day,uploaded_by,total,skipped) VALUES (?,?,?,?,?)').run('b.csv', 2, 1, 1, 0);
