@@ -8,13 +8,15 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 
 const C = { bg: '#F8E2D4', red: '#6F0708', row: '#E8CFC6', line: '#6F0708', soft: '#B98A87' };
+// same wording as the team's sheet
 const FB = [
-  ['answered', 'Answered'], ['no_answer', 'No answer'], ['will_come', 'Will come'],
-  ['wont_come', "Won't come"], ['attended', 'Attended'], ['wrong_number', 'Wrong number'],
+  ['will_come', 'Confirmed'], ['wont_come', 'Declined'], ['no_answer', 'Not answered'],
+  ['thinking', 'Not sure'], ['waiting', 'Waiting for reply'], ['wrong_number', 'Wrong number'],
 ];
+const OLD_FB = { answered: 'Answered', attended: 'Attended' };
 const MODES = [['call', 'Calls only'], ['whatsapp', 'WhatsApp only'], ['both', 'Both']];
 const modeLabel = k => (MODES.find(m => m[0] === k) || [])[1];
-const fbLabel = k => (FB.find(f => f[0] === k) || [])[1];
+const fbLabel = k => (FB.find(f => f[0] === k) || [])[1] || OLD_FB[k];
 
 let SERVER = '';
 let TOKEN = '';
@@ -135,13 +137,37 @@ function Login({ onDone, hasCreds, onForget }) {
 }
 
 // ---------- days ----------
-function Days({ user, days, onPick, onLogout, onRefresh }) {
+// ---------- events (only shown when more than one event is active) ----------
+function Events({ user, events, onPick, onLogout, onRefresh }) {
   return (
     <Screen right={<TouchableOpacity onPress={onLogout}><Text style={s.logout}>Logout</Text></TouchableOpacity>}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+        <View style={{ alignItems: 'center', marginTop: 50 }}>
+          <Text style={s.hero}>180 DARAGA CALLS</Text>
+          <Text style={s.heroSub}>SELECT THE EVENT</Text>
+          <Text style={s.hi}>Hi, {user.name}</Text>
+        </View>
+        <View style={{ marginTop: 30, paddingHorizontal: 24, gap: 14 }}>
+          {events.map(e => (
+            <TouchableOpacity key={e.id} activeOpacity={0.8} style={s.eventBtn} onPress={() => onPick(e.id)}>
+              <Text style={s.eventT}>{e.name}</Text>
+              {e.mine_pending ? <View style={s.badge}><Text style={s.badgeT}>{e.mine_pending}</Text></View> : null}
+            </TouchableOpacity>
+          ))}
+        </View>
+        <TouchableOpacity onPress={onRefresh}><Text style={[s.link, { marginTop: 24 }]}>Refresh</Text></TouchableOpacity>
+      </ScrollView>
+    </Screen>
+  );
+}
+
+function Days({ user, eventName, days, onBack, onPick, onLogout, onRefresh }) {
+  return (
+    <Screen onBack={onBack} right={<TouchableOpacity onPress={onLogout}><Text style={s.logout}>Logout</Text></TouchableOpacity>}>
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }} refreshing={false}>
         <View style={{ alignItems: 'center', marginTop: 50 }}>
-          <Text style={s.hero}>RECRUITMENT'26</Text>
-          <Text style={s.heroSub}>SELECT THE DAY</Text>
+          <Text style={s.hero}>180 DARAGA CALLS</Text>
+          <Text style={s.heroSub}>{eventName ? eventName.toUpperCase() + '  ·  ' : ''}SELECT THE DAY</Text>
           <Text style={s.hi}>Hi, {user.name}</Text>
         </View>
         <View style={s.dayGrid}>
@@ -160,11 +186,14 @@ function Days({ user, days, onPick, onLogout, onRefresh }) {
 }
 
 // ---------- one day: my list ----------
-function DayView({ day, info, contacts, onBack, onOpen, onRequest, onGiveBack, refresh }) {
+function DayView({ day, eventId, eventName, info, contacts, onBack, onOpen, onRequest, onGiveBack, refresh }) {
   const [count, setCount] = useState('10');
   const [mode, setMode] = useState('both');
   const [busy, setBusy] = useState(false);
-  const mine = contacts.filter(c => c.day === day);
+  const mine = contacts.filter(c => c.day === day && c.event_id === eventId);
+  // free people, plus people another member could not finish on the other channel (calls-only / WhatsApp-only requests)
+  const extra = !info ? 0 : mode === 'call' ? info.handoff_call : mode === 'whatsapp' ? info.handoff_whatsapp : 0;
+  const availableNow = info ? info.available + extra : 0;
   const done = mine.filter(c => c.feedback).length;
   const pending = mine.length - done;
   const request = async () => {
@@ -177,7 +206,7 @@ function DayView({ day, info, contacts, onBack, onOpen, onRequest, onGiveBack, r
   ]);
   return (
     <Screen onBack={onBack}>
-      <Title sub={`${done} of ${mine.length} done`}>{`Day ${day}`}</Title>
+      <Title sub={`${eventName ? eventName + '  ·  ' : ''}${done} of ${mine.length} done`}>{`Day ${day}`}</Title>
       <View style={s.modeRow}>
         {MODES.map(([k, label]) => (
           <TouchableOpacity key={k} activeOpacity={0.8} onPress={() => setMode(k)} style={[s.modeBtn, mode === k && s.modeOn]}>
@@ -187,12 +216,12 @@ function DayView({ day, info, contacts, onBack, onOpen, onRequest, onGiveBack, r
       </View>
       <View style={s.reqRow}>
         <TextInput style={[s.input, { width: 76, textAlign: 'center' }]} value={count} onChangeText={t => setCount(t.replace(/\D/g, ''))} keyboardType="number-pad" />
-        <Btn label={`Get ${count || 0} people`} onPress={request} busy={busy} disabled={!info || !info.available} style={{ flex: 1, marginTop: 0 }} />
+        <Btn label={`Get ${count || 0} people`} onPress={request} busy={busy} disabled={!availableNow} style={{ flex: 1, marginTop: 0 }} />
       </View>
       <View style={s.quick}>
         {['5', '10', '30', '50'].map(n => <TouchableOpacity key={n} onPress={() => setCount(n)} style={[s.quickBtn, count === n && s.modeOn]}><Text style={[s.modeT, count === n && { color: '#fff' }]}>{n}</Text></TouchableOpacity>)}
       </View>
-      <Text style={s.hint}>{info ? `${info.available} people available for you in this day` : ''}</Text>
+      <Text style={s.hint}>{info ? `${availableNow} people available for you in this day${extra ? ` (${extra} were tried on the other channel by another member)` : ''}` : ''}</Text>
       <View style={s.table}>
         <View style={s.thead}><Text style={[s.th, { flex: 1 }]}>Name</Text><Text style={s.th}>Status</Text></View>
         <FlatList data={mine} keyExtractor={c => String(c.id)} refreshing={false} onRefresh={refresh}
@@ -251,6 +280,7 @@ function Person({ c, list, onBack, onChange, onOpen, onGiveBack }) {
             {c.mode !== 'whatsapp' ? <Btn label="Call" onPress={call} style={{ flex: 1, marginTop: 0 }} /> : null}
             {c.mode !== 'call' ? <Btn label="WhatsApp" onPress={wa} outline={c.mode !== 'whatsapp'} style={{ flex: 1, marginTop: 0 }} /> : null}
           </View>
+          {c.root_id ? <Text style={s.hint}>Another member already tried this person on the other channel.</Text> : null}
           {c.message && c.mode !== 'call' ? <View style={s.msgBox}><Text style={s.msgLabel}>Message that will be sent</Text><Text style={s.msgT}>{c.message}</Text></View> : null}
 
           <Text style={[s.section, asked === 'back' && !c.feedback && { color: '#B3261E' }]}>{asked === 'back' && !c.feedback ? 'How did it go?' : 'Feedback'}</Text>
@@ -277,49 +307,60 @@ function Person({ c, list, onBack, onChange, onOpen, onGiveBack }) {
 
 // ---------- home (navigation) ----------
 function Home({ user, onLogout }) {
-  const [nav, setNav] = useState({ screen: 'days' });
+  const [nav, setNav] = useState({ screen: 'loading' });
+  const [events, setEvents] = useState([]);
   const [days, setDays] = useState([]);
   const [contacts, setContacts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const eventsRef = useRef([]);
 
-  const load = useCallback(async () => {
+  // events first; with only one active event the app skips the event screen
+  const load = useCallback(async (eventId) => {
     try {
-      const [d, cs] = await Promise.all([api('/days'), api('/contacts/mine')]);
-      setDays(d); setContacts(cs);
+      const ev = await api('/events'); setEvents(ev); eventsRef.current = ev;
+      let e = eventId;
+      if (!e && ev.length === 1) e = ev[0].id;
+      if (e) { const [d, cs] = await Promise.all([api('/days?event_id=' + e), api('/contacts/mine')]); setDays(d); setContacts(cs); }
+      setNav(n => (n.screen === 'loading' ? (e ? { screen: 'days', event: e } : { screen: 'events' }) : n));
     } catch (e) { if (e.status === 401) return onLogout(); Alert.alert('Error', netMsg(e)); }
     setLoading(false);
   }, []);
   useEffect(() => { load(); }, [load]);
 
+  const single = () => eventsRef.current.length === 1;
   const back = useCallback(() => {
-    if (nav.screen === 'contact') { setNav({ screen: 'day', day: nav.day }); load(); return true; }
-    if (nav.screen === 'day') { setNav({ screen: 'days' }); load(); return true; }
+    if (nav.screen === 'contact') { setNav({ screen: 'day', event: nav.event, day: nav.day }); load(nav.event); return true; }
+    if (nav.screen === 'day') { setNav({ screen: 'days', event: nav.event }); load(nav.event); return true; }
+    if (nav.screen === 'days' && !single()) { setNav({ screen: 'events' }); load(); return true; }
     return false;
   }, [nav]);
   useEffect(() => { const h = BackHandler.addEventListener('hardwareBackPress', back); return () => h.remove(); }, [back]);
 
-  const request = async (day, n, mode) => {
+  const request = async (event, day, n, mode) => {
     try {
-      const r = await api('/slots', 'POST', { count: n, day, mode });
+      const r = await api('/slots', 'POST', { count: n, day, mode, event_id: event });
       if (r.granted < r.requested) Alert.alert('Done', `Only ${r.granted} people were left in this day.`);
-      await load();
+      await load(event);
     } catch (e) { Alert.alert('No people added', netMsg(e)); }
   };
-  const giveBack = async (path, then) => {
-    try { await api(path, 'POST'); await load(); then && then(); } catch (e) { Alert.alert('Could not give back', netMsg(e)); }
+  const giveBack = async (path, event, then) => {
+    try { await api(path, 'POST'); await load(event); then && then(); } catch (e) { Alert.alert('Could not give back', netMsg(e)); }
   };
   const update = u => setContacts(cs => cs.map(x => x.id === u.id ? u : x));
+  const evName = id => (events.find(e => e.id === id) || {}).name;
 
-  if (loading) return <Screen><ActivityIndicator style={{ marginTop: 80 }} color={C.red} /></Screen>;
+  if (loading || nav.screen === 'loading') return <Screen><ActivityIndicator style={{ marginTop: 80 }} color={C.red} /></Screen>;
+  if (nav.screen === 'events') return <Events user={user} events={events} onPick={id => { setNav({ screen: 'days', event: id }); load(id); }} onLogout={onLogout} onRefresh={() => load()} />;
   if (nav.screen === 'contact') {
     const c = contacts.find(x => x.id === nav.id);
-    if (c) return <Person c={c} list={contacts.filter(x => x.day === nav.day)} onBack={back} onChange={update} onOpen={id => setNav({ screen: 'contact', day: nav.day, id })}
-      onGiveBack={() => giveBack('/contacts/' + c.id + '/giveback', () => setNav({ screen: 'day', day: nav.day }))} />;
+    if (c) return <Person c={c} list={contacts.filter(x => x.day === nav.day && x.event_id === nav.event)} onBack={back} onChange={update} onOpen={id => setNav({ screen: 'contact', event: nav.event, day: nav.day, id })}
+      onGiveBack={() => giveBack('/contacts/' + c.id + '/giveback', nav.event, () => setNav({ screen: 'day', event: nav.event, day: nav.day }))} />;
   }
   if (nav.screen === 'day' || nav.screen === 'contact')
-    return <DayView day={nav.day} info={days.find(d => d.day === nav.day)} contacts={contacts} onBack={back}
-      onOpen={id => setNav({ screen: 'contact', day: nav.day, id })} onRequest={(n, m) => request(nav.day, n, m)} onGiveBack={() => giveBack('/days/' + nav.day + '/giveback')} refresh={load} />;
-  return <Days user={user} days={days} onPick={d => setNav({ screen: 'day', day: d })} onLogout={onLogout} onRefresh={load} />;
+    return <DayView day={nav.day} eventId={nav.event} eventName={events.length > 1 ? evName(nav.event) : ''} info={days.find(d => d.day === nav.day)} contacts={contacts} onBack={back}
+      onOpen={id => setNav({ screen: 'contact', event: nav.event, day: nav.day, id })} onRequest={(n, m) => request(nav.event, nav.day, n, m)}
+      onGiveBack={() => giveBack('/days/' + nav.day + '/giveback?event_id=' + nav.event, nav.event)} refresh={() => load(nav.event)} />;
+  return <Days user={user} eventName={events.length > 1 ? evName(nav.event) : ''} days={days} onBack={single() ? null : back} onPick={d => setNav({ screen: 'day', event: nav.event, day: d })} onLogout={onLogout} onRefresh={() => load(nav.event)} />;
 }
 
 export default function App() {
@@ -360,6 +401,8 @@ const s = StyleSheet.create({
   heroSub: { fontSize: 17, letterSpacing: 3, color: C.red, marginTop: 26 },
   hi: { color: C.red, marginTop: 10, opacity: 0.75 },
   dayGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 14, marginTop: 36, paddingHorizontal: 20 },
+  eventBtn: { backgroundColor: C.red, borderRadius: 22, paddingVertical: 24, paddingHorizontal: 20, alignItems: 'center', elevation: 4 },
+  eventT: { color: '#fff', fontSize: 20, fontWeight: '700' },
   dayBtn: { width: 104, height: 84, borderRadius: 22, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', elevation: 4 },
   dayT: { color: '#fff', fontSize: 19, fontWeight: '500' }, daySub: { color: '#F8E2D4', fontSize: 12, marginTop: 4 },
   badge: { position: 'absolute', top: -8, right: -6, minWidth: 26, height: 26, borderRadius: 13, backgroundColor: '#fff', borderWidth: 2, borderColor: C.red, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
