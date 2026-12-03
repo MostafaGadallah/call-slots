@@ -35,7 +35,9 @@ const decryptCode = (key, b64) => {
   } catch { return null; }
 };
 function openDb(file) {
-  const dbFile = file || process.env.DB_FILE || path.join(__dirname, '..', 'data.sqlite');
+  // DB_FILE wins; on Railway a mounted volume is used automatically so data survives restarts and deploys
+  const vol = process.env.RAILWAY_VOLUME_MOUNT_PATH;
+  const dbFile = file || process.env.DB_FILE || (vol ? path.join(vol, 'data.sqlite') : path.join(__dirname, '..', 'data.sqlite'));
   const db = new Database(dbFile);
   db.appKey = loadAppKey(dbFile);
   db.pragma('journal_mode = WAL');

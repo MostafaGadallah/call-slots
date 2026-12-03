@@ -102,3 +102,7 @@ In the app:
 - **Ranking tab**: calls and WhatsApps per member (counted from the Call / WhatsApp button presses) and results, ranked by activity.
 - **Auto-sender** (mobile, optional, in a day's list): opens the next person's WhatsApp chat with the message filled in every 10-60 s (default 20 s). The member must tap Send in WhatsApp each time. Hard stop at 50 chats a day, Pause and STOP buttons, ban warning before start.
 - The dashboard works on phones and computers.
+
+
+## Hosting the demo online (v5)
+See [docs/DEPLOY_AR.md](docs/DEPLOY_AR.md) (step by step, Egyptian Arabic) and [docs/DEPLOY.md](docs/DEPLOY.md). Mobile text and lists adapt to phone and tablet screens. Build an installable APK with `eas build -p android --profile preview` after setting the server address in `mobile/eas.json`.

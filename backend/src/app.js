@@ -1,4 +1,6 @@
 const express = require('express');
+const path = require('path');
+const fs = require('fs');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
@@ -17,6 +19,8 @@ const OUTCOME_ORDER = ['will_come', 'attended', 'wont_come', 'answered', 'thinki
 
 function createApp(db = openDb(), secret = process.env.JWT_SECRET || (db.appKey ? db.appKey.toString('hex') : 'change-me-dev-secret')) {
   const app = express();
+  // behind a host's proxy (Railway etc.) the real client address is needed for the login rate limit
+  if (process.env.RAILWAY_ENVIRONMENT || process.env.TRUST_PROXY) app.set('trust proxy', 1);
   app.use(cors());
   app.use(express.json({ limit: '10mb' }));
   const wrap = fn => (req, res) => { try { fn(req, res); } catch (e) { console.error(e); res.status(500).json({ error: 'Server error' }); } };
@@ -592,6 +596,12 @@ function createApp(db = openDb(), secret = process.env.JWT_SECRET || (db.appKey 
     res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="${day ? 'day-' + day : 'all-days'}.csv"`).send('\uFEFF' + out);
   });
 
+  // hosted mode: the same server also serves the PM dashboard (built into dashboard/dist), so one deploy is enough
+  const dist = path.join(__dirname, '..', '..', 'dashboard', 'dist');
+  if (fs.existsSync(path.join(dist, 'index.html')) && !process.env.NO_DASHBOARD) {
+    app.use(express.static(dist));
+    app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(dist, 'index.html')));
+  }
   return app;
 }
 module.exports = { createApp };

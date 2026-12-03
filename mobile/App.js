@@ -7,6 +7,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 
+// The server the app talks to. For a build pointed at your hosted backend set EXPO_PUBLIC_API_URL (see eas.json). It can still be changed on the sign-in screen.
+const DEFAULT_SERVER = (process.env.EXPO_PUBLIC_API_URL || 'http://192.168.1.10:4000').trim().replace(/\/+$/, '');
 const C = { bg: '#F8E2D4', red: '#6F0708', row: '#E8CFC6', line: '#6F0708', soft: '#B98A87' };
 // same wording as the team's sheet
 const FB = [
@@ -50,7 +52,7 @@ async function doLogin(server, username, password) {
   await AsyncStorage.multiSet([['server', SERVER], ['token', r.token]]);
   return r.user;
 }
-const netMsg = e => (e.message === 'Network request failed' ? 'Cannot reach the server. Check the server address and that your phone is on the same Wi-Fi.' : e.message);
+const netMsg = e => (e.message === 'Network request failed' ? 'Cannot reach the server. Check your internet and the server address. (If the free server was asleep, wait 20 seconds and try again.)' : e.message);
 
 // ---------- shared look ----------
 function Screen({ children, onBack, right }) {
@@ -63,14 +65,14 @@ function Screen({ children, onBack, right }) {
         <View style={{ flex: 1 }} />
         {right}
       </View>
-      {children}
+      <View style={s.content}>{children}</View>
     </View>
   );
 }
 const Title = ({ children, sub }) => (
   <View style={{ alignItems: 'center', marginTop: 8, marginBottom: 14 }}>
-    <Text style={s.title}>{children}</Text>
-    {sub ? <Text style={s.sub}>{sub}</Text> : null}
+    <Text style={s.title} numberOfLines={2} adjustsFontSizeToFit>{children}</Text>
+    {sub ? <Text style={s.sub} numberOfLines={3}>{sub}</Text> : null}
   </View>
 );
 const Btn = ({ label, onPress, disabled, outline, style, busy }) => (
@@ -82,8 +84,8 @@ const Btn = ({ label, onPress, disabled, outline, style, busy }) => (
 
 // ---------- login ----------
 function Login({ onDone, hasCreds, onForget }) {
-  const [server, setServer] = useState('http://192.168.1.10:4000');
-  const [showServer, setShowServer] = useState(true);
+  const [server, setServer] = useState(DEFAULT_SERVER);
+  const [showServer, setShowServer] = useState(!process.env.EXPO_PUBLIC_API_URL);
   const [u, setU] = useState(''); const [p, setP] = useState('');
   const [busy, setBusy] = useState(false);
   const [bioOk, setBioOk] = useState(false);
@@ -143,7 +145,7 @@ function Events({ user, events, onPick, onLogout, onRefresh }) {
     <Screen right={<TouchableOpacity onPress={onLogout}><Text style={s.logout}>Logout</Text></TouchableOpacity>}>
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <View style={{ alignItems: 'center', marginTop: 50 }}>
-          <Text style={s.hero}>180 DARAGA CALLS</Text>
+          <Text style={s.hero} numberOfLines={1} adjustsFontSizeToFit>180 DARAGA CALLS</Text>
           <Text style={s.heroSub}>SELECT THE EVENT</Text>
           <Text style={s.hi}>Hi, {user.name}</Text>
         </View>
@@ -166,7 +168,7 @@ function Days({ user, eventName, days, onBack, onPick, onLogout, onRefresh }) {
     <Screen onBack={onBack} right={<TouchableOpacity onPress={onLogout}><Text style={s.logout}>Logout</Text></TouchableOpacity>}>
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }} refreshing={false}>
         <View style={{ alignItems: 'center', marginTop: 50 }}>
-          <Text style={s.hero}>180 DARAGA CALLS</Text>
+          <Text style={s.hero} numberOfLines={1} adjustsFontSizeToFit>180 DARAGA CALLS</Text>
           <Text style={s.heroSub}>{eventName ? eventName.toUpperCase() + '  ·  ' : ''}SELECT THE DAY</Text>
           <Text style={s.hi}>Hi, {user.name}</Text>
         </View>
@@ -323,11 +325,11 @@ function DayView({ day, eventId, eventName, info, contacts, onBack, onOpen, onRe
           ListEmptyComponent={<Text style={s.empty}>No people yet. Choose how you want to work and tap "Get people".</Text>}
           renderItem={({ item, index }) => (
             <TouchableOpacity activeOpacity={0.7} onPress={() => onOpen(item.id)} style={[s.tr, index % 2 === 1 && { backgroundColor: C.row }]}>
-              <View style={{ flex: 1 }}>
-                <Text style={s.td}>{item.name}</Text>
-                <Text style={s.tdPhone}>{item.phone}  ·  {modeLabel(item.mode) || ''}</Text>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={s.td} numberOfLines={2}>{item.name}</Text>
+                <Text style={s.tdPhone} numberOfLines={1}>{item.phone}  ·  {modeLabel(item.mode) || ''}</Text>
               </View>
-              <View style={s.pill}><Text style={s.pillT}>{fbLabel(item.feedback) || 'Pending'}</Text></View>
+              <View style={s.pill}><Text style={s.pillT} numberOfLines={2}>{fbLabel(item.feedback) || 'Pending'}</Text></View>
               <View style={[s.check, !item.feedback && s.checkOff]}>{item.feedback ? <Text style={s.checkT}>✓</Text> : null}</View>
             </TouchableOpacity>
           )} />
@@ -486,16 +488,17 @@ export default function App() {
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: C.bg, paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 40 },
   bgArt: { position: 'absolute', left: 0, right: 0, bottom: 0, top: 0, width: '100%', height: '100%', opacity: 0.55 },
+  content: { flex: 1, width: '100%', maxWidth: 720, alignSelf: 'center' },
   top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingTop: 6, paddingBottom: 6 },
   logo: { width: 56, height: 54 },
   backBtn: { paddingRight: 10, paddingVertical: 2 }, backT: { fontSize: 38, color: C.red, lineHeight: 40, fontWeight: '700' },
   logout: { color: C.red, fontWeight: '700', fontSize: 15, padding: 8 },
-  title: { fontSize: 34, fontWeight: '800', color: C.red, textAlign: 'center', textShadowColor: 'rgba(0,0,0,0.25)', textShadowOffset: { width: 1, height: 2 }, textShadowRadius: 3 },
-  sub: { fontSize: 18, color: C.red, marginTop: 6, textAlign: 'center' },
-  hero: { fontSize: 30, fontWeight: '800', letterSpacing: 5, color: C.red, textShadowColor: 'rgba(0,0,0,0.25)', textShadowOffset: { width: 1, height: 2 }, textShadowRadius: 3 },
-  heroSub: { fontSize: 17, letterSpacing: 3, color: C.red, marginTop: 26 },
+  title: { fontSize: 30, fontWeight: '800', color: C.red, textAlign: 'center', textShadowColor: 'rgba(0,0,0,0.25)', textShadowOffset: { width: 1, height: 2 }, textShadowRadius: 3 },
+  sub: { fontSize: 16, paddingHorizontal: 16, color: C.red, marginTop: 6, textAlign: 'center' },
+  hero: { fontSize: 26, fontWeight: '800', letterSpacing: 2, textAlign: 'center', color: C.red, textShadowColor: 'rgba(0,0,0,0.25)', textShadowOffset: { width: 1, height: 2 }, textShadowRadius: 3 },
+  heroSub: { fontSize: 15, letterSpacing: 1.5, color: C.red, marginTop: 22, textAlign: 'center', paddingHorizontal: 16 },
   hi: { color: C.red, marginTop: 10, opacity: 0.75 },
-  dayGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 14, marginTop: 36, paddingHorizontal: 20 },
+  dayGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 12, marginTop: 30, paddingHorizontal: 12 },
   eventBtn: { backgroundColor: C.red, borderRadius: 22, paddingVertical: 24, paddingHorizontal: 20, alignItems: 'center', elevation: 4 },
   eventT: { color: '#fff', fontSize: 20, fontWeight: '700' },
   dayBtn: { width: 104, height: 84, borderRadius: 22, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', elevation: 4 },
@@ -508,15 +511,15 @@ const s = StyleSheet.create({
   btnOutline: { backgroundColor: '#fff', borderWidth: 2, borderColor: C.red },
   btnT: { color: '#fff', fontWeight: '700', fontSize: 17 },
   link: { color: C.red, textDecorationLine: 'underline', textAlign: 'center', marginTop: 16, fontSize: 14 },
-  reqRow: { flexDirection: 'row', gap: 10, alignItems: 'center', paddingHorizontal: 16 },
+  reqRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'center', paddingHorizontal: 16 },
   hint: { color: C.red, opacity: 0.75, textAlign: 'center', marginTop: 8, marginBottom: 10, fontSize: 13 },
   table: { flex: 1, marginHorizontal: 14, marginBottom: 90 > 0 ? 24 : 0, borderWidth: 2, borderColor: C.line, borderRadius: 20, overflow: 'hidden', backgroundColor: 'rgba(248,226,212,0.92)' },
-  thead: { flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 2, borderBottomColor: C.line },
+  thead: { flexDirection: 'row', paddingHorizontal: 12, paddingVertical: 12, borderBottomWidth: 2, borderBottomColor: C.line },
   th: { color: C.red, fontWeight: '800', fontSize: 17 },
-  tr: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, gap: 8 },
-  td: { color: C.red, fontSize: 17 }, tdPhone: { color: C.red, opacity: 0.6, fontSize: 13, marginTop: 2 },
-  pill: { borderWidth: 1.5, borderColor: C.red, borderRadius: 10, backgroundColor: '#fff', paddingHorizontal: 10, paddingVertical: 7 },
-  pillT: { color: C.red, fontWeight: '700', fontSize: 13 },
+  tr: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 12, gap: 8 },
+  td: { color: C.red, fontSize: 16 }, tdPhone: { color: C.red, opacity: 0.6, fontSize: 12, marginTop: 2 },
+  pill: { maxWidth: '42%', flexShrink: 1, borderWidth: 1.5, borderColor: C.red, borderRadius: 10, backgroundColor: '#fff', paddingHorizontal: 10, paddingVertical: 7 },
+  pillT: { color: C.red, fontWeight: '700', fontSize: 12, textAlign: 'center' },
   check: { width: 34, height: 34, borderRadius: 7, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center' },
   checkOff: { backgroundColor: 'transparent', borderWidth: 2, borderColor: C.red },
   checkT: { color: '#fff', fontSize: 22, fontWeight: '800' },
@@ -526,12 +529,12 @@ const s = StyleSheet.create({
   msgBox: { marginTop: 14, backgroundColor: 'rgba(255,255,255,0.7)', borderRadius: 14, padding: 12, borderWidth: 1.5, borderColor: C.line },
   msgLabel: { color: C.red, fontWeight: '700', fontSize: 12, marginBottom: 4, opacity: 0.8 }, msgT: { color: '#2a0405', fontSize: 15 },
   section: { color: C.red, fontWeight: '800', fontSize: 20, marginTop: 22, marginBottom: 10 },
-  modeRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, marginBottom: 12 },
-  modeBtn: { flex: 1, paddingVertical: 11, borderRadius: 14, borderWidth: 2, borderColor: C.red, backgroundColor: '#fff', alignItems: 'center' },
+  modeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16, marginBottom: 12 },
+  modeBtn: { flexGrow: 1, flexBasis: 100, justifyContent: 'center', paddingVertical: 11, borderRadius: 14, borderWidth: 2, borderColor: C.red, backgroundColor: '#fff', alignItems: 'center' },
   modeOn: { backgroundColor: C.red }, modeT: { color: C.red, fontWeight: '700', fontSize: 14 },
-  quick: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, marginTop: 10 },
-  quickBtn: { flex: 1, paddingVertical: 7, borderRadius: 12, borderWidth: 1.5, borderColor: C.red, backgroundColor: '#fff', alignItems: 'center' },
+  quick: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16, marginTop: 10 },
+  quickBtn: { flexGrow: 1, minWidth: 52, paddingVertical: 7, borderRadius: 12, borderWidth: 1.5, borderColor: C.red, backgroundColor: '#fff', alignItems: 'center' },
   fbGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  fb: { width: '48%', paddingVertical: 16, borderRadius: 16, backgroundColor: '#fff', borderWidth: 2, borderColor: C.red, alignItems: 'center' },
+  fb: { flexGrow: 1, flexBasis: '45%', paddingVertical: 16, borderRadius: 16, backgroundColor: '#fff', borderWidth: 2, borderColor: C.red, alignItems: 'center' },
   fbOn: { backgroundColor: C.red }, fbT: { color: C.red, fontWeight: '700', fontSize: 16 },
 });
