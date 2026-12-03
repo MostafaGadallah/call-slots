@@ -6,16 +6,41 @@ function openDb(file) {
   const db = new Database(file || process.env.DB_FILE || path.join(__dirname, '..', 'data.sqlite'));
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
-  // migrate old databases (role 'agent' -> 'member')
+  // repair databases hurt by the first v2 migration: renaming users to users_old made SQLite
+  // rewrite the foreign keys of other tables to point at users_old, which no longer exists
+  const broken = db.prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND sql LIKE '%users_old%'").all();
+  if (broken.length) {
+    db.pragma('foreign_keys = OFF');
+    db.pragma('legacy_alter_table = ON');
+    try {
+      db.exec('BEGIN');
+      for (const t of broken) {
+        const idx = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL").all(t.name);
+        const fixed = t.sql.replace(/"users_old"/g, '"users"').replace(/users_old/g, 'users')
+          .replace(/^CREATE TABLE\s+("?\w+"?)/, `CREATE TABLE "${t.name}__fix"`);
+        db.exec(fixed);
+        db.exec(`INSERT INTO "${t.name}__fix" SELECT * FROM "${t.name}"`);
+        db.exec(`DROP TABLE "${t.name}"`);
+        db.exec(`ALTER TABLE "${t.name}__fix" RENAME TO "${t.name}"`);
+        for (const i of idx) db.exec(i.sql);
+      }
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    db.pragma('legacy_alter_table = OFF');
+    db.pragma('foreign_keys = ON');
+  }
+  // migrate old databases (role 'agent' -> 'member'): build a new table, copy, drop the old one, then rename the new one.
+  // (Renaming the old table first is what broke the foreign keys of slots, contacts, batches and contact_log.)
   const old = db.prepare("SELECT sql FROM sqlite_master WHERE name='users'").get();
   if (old && old.sql.includes("'agent'")) {
     db.pragma('foreign_keys = OFF');
     db.exec(`BEGIN;
-      ALTER TABLE users RENAME TO users_old;
-      CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+      DROP TABLE IF EXISTS users_new;
+      CREATE TABLE users_new (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
         role TEXT NOT NULL CHECK (role IN ('admin','member')), created_at TEXT NOT NULL DEFAULT (datetime('now')));
-      INSERT INTO users(id,name,username,password_hash,role,created_at) SELECT id,name,username,password_hash,CASE role WHEN 'agent' THEN 'member' ELSE role END,created_at FROM users_old;
-      DROP TABLE users_old;
+      INSERT INTO users_new(id,name,username,password_hash,role,created_at) SELECT id,name,username,password_hash,CASE role WHEN 'agent' THEN 'member' ELSE role END,created_at FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_new RENAME TO users;
       COMMIT;`);
     db.pragma('foreign_keys = ON');
   }
