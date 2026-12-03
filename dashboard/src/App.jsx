@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 
-const API = (import.meta.env.VITE_API_URL || 'http://localhost:4000') + '/api';
+// dev server (npm run dev): backend on localhost:4000. Built dashboard served by the backend itself: same address, no setting needed.
+const API = (import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? 'http://localhost:4000' : '')) + '/api';
 const MODE = { call: 'Calls', whatsapp: 'WhatsApp', both: 'Both' };
 // same wording as the team's sheet: Confirmed / Declined / Not Answered / Not Sure, plus Waiting for reply
 const FB = { will_come: 'Confirmed', wont_come: 'Declined', no_answer: 'Not Answered', thinking: 'Not Sure', waiting: 'Waiting for reply', wrong_number: 'Wrong number', answered: 'Answered (old)', attended: 'Attended (old)' };

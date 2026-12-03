@@ -1,0 +1,11 @@
+{
+  "name": "180-daraga-calls",
+  "private": true,
+  "description": "Hosting entry point: installs and builds everything, then starts the backend (which also serves the PM dashboard).",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "postinstall": "npm --prefix backend ci --omit=dev && npm --prefix dashboard ci",
+    "build": "npm --prefix dashboard run build",
+    "start": "node backend/src/server.js"
+  }
+}
