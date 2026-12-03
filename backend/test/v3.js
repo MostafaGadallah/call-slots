@@ -1,3 +1,4 @@
+process.env.ADMIN_PASSWORD = 'admin123';
 // v3 features: PM naming, events, channel handoff between different members, waiting/thinking results, PM-only delete, per-person export and summary
 const assert = require('assert');
 const { openDb } = require('../src/db');
